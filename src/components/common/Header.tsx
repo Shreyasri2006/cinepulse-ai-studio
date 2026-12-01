@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useStudio } from '../../context/StudioContext';
+import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import {
   Film,
@@ -11,10 +12,12 @@ import {
   ChevronDown,
   Monitor,
   Check,
-  Edit2
+  Edit2,
+  LogOut
 } from 'lucide-react';
 
 export const Header: React.FC = () => {
+  const { user, isStaticMode, logout } = useAuth();
   const {
     activeProject,
     projects,
@@ -204,6 +207,30 @@ export const Header: React.FC = () => {
           <Download className="w-3.5 h-3.5" />
           <span>Export</span>
         </button>
+
+        {/* Signed-in User Badge & Logout */}
+        {user && (
+          <div className="flex items-center gap-1.5 pl-2 border-l border-white/10 light:border-slate-300">
+            <div
+              title={user.email}
+              className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-studio-800 light:bg-slate-100 border border-white/10 light:border-slate-300 text-[11px] font-semibold text-slate-200 light:text-slate-700"
+            >
+              <span className="w-5 h-5 rounded-full bg-brand-600/30 text-brand-300 light:text-brand-600 flex items-center justify-center text-[10px] font-bold">
+                {user.name.slice(0, 1).toUpperCase()}
+              </span>
+              <span className="hidden lg:inline max-w-[90px] truncate">{user.name}</span>
+            </div>
+            {!isStaticMode && (
+              <button
+                onClick={logout}
+                title="Sign Out"
+                className="p-1.5 rounded-lg bg-studio-800 light:bg-slate-100 hover:bg-rose-500/15 text-slate-400 hover:text-rose-400 border border-white/10 light:border-slate-300 transition-colors"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </header>
   );

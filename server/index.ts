@@ -1,5 +1,6 @@
 import express from 'express';
 import cors from 'cors';
+import cookieParser from 'cookie-parser';
 import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
@@ -13,6 +14,13 @@ import { AIVoiceAdapter } from './adapters/aiVoiceAdapter.js';
 import { AISubtitleAdapter } from './adapters/aiSubtitleAdapter.js';
 import { FFmpegExporter } from './services/ffmpegExporter.js';
 import { ProviderConfig, ProviderId } from './services/providerConfig.js';
+import { AuthService } from './services/authService.js';
+import {
+  AuthenticatedRequest,
+  createRateLimiter,
+  extractTokenFromRequest,
+  requireAuth
+} from './middleware/authMiddleware.js';
 import { MediaAsset } from './types.js';
 
 dotenv.config();
@@ -23,7 +31,8 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = process.env.PORT || 3001;
 
-app.use(cors());
+app.use(cors({ origin: true, credentials: true }));
+app.use(cookieParser());
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
@@ -31,20 +40,112 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 const distPath = path.join(__dirname, '../dist');
 app.use(express.static(distPath));
 
+const authLimiter = createRateLimiter(60_000, 30);
+const aiLimiter = createRateLimiter(60_000, 40);
+
+function setSessionCookie(res: express.Response, token: string) {
+  res.cookie('cinepulse_session', token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: 7 * 24 * 60 * 60 * 1000
+  });
+}
+
 // Health Check
-app.get('/api/health', (req, res) => {
+app.get('/api/health', (_req, res) => {
   res.json({
     status: 'online',
     version: '4.2.0',
     studio: 'CinePulse AI Studio',
+    database: 'Prisma ORM',
     timestamp: new Date().toISOString()
   });
 });
 
-// Projects API
-app.get('/api/projects', (req, res) => {
+// Authentication Routes
+app.get('/api/auth/config', (_req, res) => {
+  res.json({
+    googleClientId: process.env.GOOGLE_CLIENT_ID?.trim() || null
+  });
+});
+
+app.post('/api/auth/register', authLimiter, async (req, res) => {
+  try {
+    const { email, password, name } = req.body;
+    const result = await AuthService.register({ email, password, name });
+    await Database.seedStarterProjectsForUser(result.user.id);
+    setSessionCookie(res, result.token);
+    res.status(201).json({ user: result.user, token: result.token });
+  } catch (err: any) {
+    res.status(err.statusCode || 400).json({ error: err.message || 'Registration failed' });
+  }
+});
+
+app.post('/api/auth/login', authLimiter, async (req, res) => {
+  try {
+    const { email, password } = req.body;
+    const result = await AuthService.login({ email, password });
+    setSessionCookie(res, result.token);
+    res.json({ user: result.user, token: result.token });
+  } catch (err: any) {
+    res.status(err.statusCode || 401).json({ error: err.message || 'Login failed' });
+  }
+});
+
+app.post('/api/auth/google', authLimiter, async (req, res) => {
+  try {
+    const { idToken } = req.body;
+    if (!idToken) {
+      return res.status(400).json({ error: 'Missing Google ID token' });
+    }
+    const result = await AuthService.loginWithGoogle(idToken);
+    if (result.isNewUser) {
+      await Database.seedStarterProjectsForUser(result.user.id);
+    }
+    setSessionCookie(res, result.token);
+    res.json({ user: result.user, token: result.token });
+  } catch (err: any) {
+    res.status(err.statusCode || 401).json({
+      code: err.code,
+      error: err.message || 'Google sign-in failed'
+    });
+  }
+});
+
+app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
+  res.json({ user: req.user });
+});
+
+app.post('/api/auth/logout', async (req, res) => {
+  const token = extractTokenFromRequest(req);
+  if (token) {
+    await AuthService.logout(token).catch(() => {});
+  }
+  res.clearCookie('cinepulse_session', { path: '/' });
+  res.json({ success: true });
+});
+
+// Public Static Catalogs
+app.get('/api/styles', (_req, res) => {
+  res.json({ styles: VIDEO_STYLES });
+});
+
+app.get('/api/voices', (_req, res) => {
+  res.json({ voices: VOICE_PROFILES });
+});
+
+app.get('/api/audio', (_req, res) => {
+  res.json({
+    tracks: STOCK_AUDIO_TRACKS,
+    sfx: SFX_LIBRARY
+  });
+});
+
+// User-Scoped Projects API (Protected)
+app.get('/api/projects', requireAuth, async (req: AuthenticatedRequest, res) => {
   const { search, style, trash, sort } = req.query;
-  const projects = Database.getProjects({
+  const projects = await Database.getProjects(req.user!.id, {
     search: search as string,
     style: style as string,
     trash: trash === 'true',
@@ -53,82 +154,71 @@ app.get('/api/projects', (req, res) => {
   res.json({ projects, count: projects.length });
 });
 
-app.post('/api/projects', (req, res) => {
-  const project = Database.createProject(req.body);
+app.post('/api/projects', requireAuth, async (req: AuthenticatedRequest, res) => {
+  const project = await Database.createProject(req.user!.id, req.body);
   res.status(201).json({ project });
 });
 
-app.get('/api/projects/:id', (req, res) => {
-  const project = Database.getProjectById(req.params.id);
+app.get('/api/projects/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
+  const project = await Database.getProjectById(req.params.id, req.user!.id);
   if (!project) {
     return res.status(404).json({ error: 'Project not found' });
   }
   res.json({ project });
 });
 
-app.put('/api/projects/:id', (req, res) => {
+app.put('/api/projects/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
   const { updates, actionSummary } = req.body;
-  const updated = Database.updateProject(req.params.id, updates || req.body, actionSummary);
+  const updated = await Database.updateProject(
+    req.params.id,
+    req.user!.id,
+    updates || req.body,
+    actionSummary
+  );
   if (!updated) {
     return res.status(404).json({ error: 'Project not found' });
   }
   res.json({ project: updated });
 });
 
-app.post('/api/projects/:id/duplicate', (req, res) => {
-  const cloned = Database.duplicateProject(req.params.id);
+app.post('/api/projects/:id/duplicate', requireAuth, async (req: AuthenticatedRequest, res) => {
+  const cloned = await Database.duplicateProject(req.params.id, req.user!.id);
   if (!cloned) {
     return res.status(404).json({ error: 'Project not found' });
   }
   res.status(201).json({ project: cloned });
 });
 
-app.delete('/api/projects/:id', (req, res) => {
-  const success = Database.softDeleteProject(req.params.id);
+app.delete('/api/projects/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
+  const success = await Database.softDeleteProject(req.params.id, req.user!.id);
   if (!success) {
     return res.status(404).json({ error: 'Project not found' });
   }
   res.json({ success: true, message: 'Project moved to trash' });
 });
 
-app.post('/api/projects/:id/restore', (req, res) => {
-  const success = Database.restoreProject(req.params.id);
+app.post('/api/projects/:id/restore', requireAuth, async (req: AuthenticatedRequest, res) => {
+  const success = await Database.restoreProject(req.params.id, req.user!.id);
   if (!success) {
     return res.status(404).json({ error: 'Project not found' });
   }
   res.json({ success: true, message: 'Project restored from trash' });
 });
 
-app.delete('/api/projects/:id/purge', (req, res) => {
-  const success = Database.purgeProject(req.params.id);
+app.delete('/api/projects/:id/purge', requireAuth, async (req: AuthenticatedRequest, res) => {
+  const success = await Database.purgeProject(req.params.id, req.user!.id);
   if (!success) {
     return res.status(404).json({ error: 'Project not found' });
   }
   res.json({ success: true, message: 'Project permanently deleted' });
 });
 
-app.delete('/api/trash/empty', (req, res) => {
-  const purgedCount = Database.emptyTrash();
+app.delete('/api/trash/empty', requireAuth, async (req: AuthenticatedRequest, res) => {
+  const purgedCount = await Database.emptyTrash(req.user!.id);
   res.json({ success: true, count: purgedCount });
 });
 
-// Catalogs
-app.get('/api/styles', (req, res) => {
-  res.json({ styles: VIDEO_STYLES });
-});
-
-app.get('/api/voices', (req, res) => {
-  res.json({ voices: VOICE_PROFILES });
-});
-
-app.get('/api/audio', (req, res) => {
-  res.json({
-    tracks: STOCK_AUDIO_TRACKS,
-    sfx: SFX_LIBRARY
-  });
-});
-
-// Secure Media Upload & Storage Pipeline
+// Secure Media Upload & Storage Pipeline (Protected & User-Scoped)
 const ALLOWED_MEDIA_EXTENSIONS: Record<string, { type: 'video' | 'audio' | 'image'; mimes: string[] }> = {
   '.mp4': { type: 'video', mimes: ['video/mp4'] },
   '.mov': { type: 'video', mimes: ['video/quicktime', 'video/mov'] },
@@ -171,14 +261,14 @@ const upload = multer({
   }
 });
 
-app.get('/api/media', (req, res) => {
+app.get('/api/media', requireAuth, async (req: AuthenticatedRequest, res) => {
   const { type } = req.query;
-  const media = Database.getMediaAssets(type as string);
+  const media = await Database.getMediaAssets(req.user!.id, type as string);
   res.json({ media, count: media.length });
 });
 
-app.post('/api/media/upload', (req, res) => {
-  upload.single('file')(req, res, (err: any) => {
+app.post('/api/media/upload', requireAuth, (req: AuthenticatedRequest, res) => {
+  upload.single('file')(req, res, async (err: any) => {
     if (err) {
       if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
         return res.status(413).json({ error: 'File exceeds the 200 MB maximum upload limit.' });
@@ -212,14 +302,14 @@ app.post('/api/media/upload', (req, res) => {
       createdAt: new Date().toISOString()
     };
 
-    Database.addMediaAsset(asset);
-    res.status(201).json({ media: asset });
+    const saved = await Database.addMediaAsset(req.user!.id, asset);
+    res.status(201).json({ media: saved });
   });
 });
 
-app.patch('/api/media/:id', (req, res) => {
+app.patch('/api/media/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
   const { name, duration, width, height } = req.body;
-  const updated = Database.updateMediaAsset(req.params.id, {
+  const updated = await Database.updateMediaAsset(req.params.id, req.user!.id, {
     ...(name !== undefined ? { name } : {}),
     ...(duration !== undefined ? { duration: Number(duration) } : {}),
     ...(width !== undefined ? { width: Number(width) } : {}),
@@ -231,35 +321,38 @@ app.patch('/api/media/:id', (req, res) => {
   res.json({ media: updated });
 });
 
-app.delete('/api/media/:id', (req, res) => {
-  const ok = Database.deleteMediaAsset(req.params.id);
+app.delete('/api/media/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
+  const ok = await Database.deleteMediaAsset(req.params.id, req.user!.id);
   if (!ok) {
     return res.status(404).json({ error: 'Media asset not found' });
   }
   res.json({ success: true });
 });
 
-app.get('/api/media/files/:filename', (req, res) => {
+app.get('/api/media/files/:filename', requireAuth, async (req: AuthenticatedRequest, res) => {
   const safeName = path.basename(req.params.filename);
   const resolvedPath = path.resolve(UPLOADS_DIR, safeName);
 
   if (!resolvedPath.startsWith(path.resolve(UPLOADS_DIR))) {
     return res.status(403).json({ error: 'Access denied' });
   }
+  const owned = await Database.isMediaOwnedByUser(safeName, req.user!.id);
+  if (!owned) {
+    return res.status(403).json({ error: 'You do not have permission to access this media file' });
+  }
   if (!fs.existsSync(resolvedPath)) {
     return res.status(404).json({ error: 'Media file not found' });
   }
 
-  // Express sendFile natively supports HTTP Range headers for smooth video/audio seeking
   res.sendFile(resolvedPath);
 });
 
-// Secure Server-Side AI Provider Configuration (keys never returned in plain text)
-app.get('/api/providers/status', (_req, res) => {
+// Secure Server-Side AI Provider Configuration (Protected)
+app.get('/api/providers/status', requireAuth, (_req, res) => {
   res.json({ providers: ProviderConfig.getStatusList() });
 });
 
-app.post('/api/providers/config', (req, res) => {
+app.post('/api/providers/config', requireAuth, (req, res) => {
   const { keys } = req.body;
   if (!keys || typeof keys !== 'object') {
     return res.status(400).json({ error: 'Invalid keys payload' });
@@ -268,20 +361,23 @@ app.post('/api/providers/config', (req, res) => {
   res.json({ providers, message: 'Provider credentials stored securely on server.' });
 });
 
-app.delete('/api/providers/config/:providerId', (req, res) => {
+app.delete('/api/providers/config/:providerId', requireAuth, (req, res) => {
   const providers = ProviderConfig.clearKey(req.params.providerId as ProviderId);
   res.json({ providers, message: 'Provider key cleared.' });
 });
 
-app.post('/api/providers/:providerId/test', async (req, res) => {
+app.post('/api/providers/:providerId/test', requireAuth, async (req, res) => {
   const result = await ProviderConfig.testConnection(req.params.providerId as ProviderId);
   res.status(result.ok ? 200 : result.status).json(result);
 });
 
-// AI Video Generation
-app.post('/api/ai/generate-video', async (req, res) => {
+// AI Video Generation (Protected)
+app.post('/api/ai/generate-video', requireAuth, aiLimiter, async (req: AuthenticatedRequest, res) => {
   try {
-    const job = await AIVideoAdapter.generateVideo(req.body);
+    const job = await AIVideoAdapter.generateVideo({
+      ...req.body,
+      userId: req.user!.id
+    });
     res.status(202).json({ job });
   } catch (err: any) {
     if (err instanceof ProviderNotConfiguredError) {
@@ -295,21 +391,21 @@ app.post('/api/ai/generate-video', async (req, res) => {
   }
 });
 
-app.get('/api/ai/jobs/:id', (req, res) => {
-  const job = Database.getJob(req.params.id);
+app.get('/api/ai/jobs/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
+  const job = await Database.getJob(req.params.id, req.user!.id);
   if (!job) {
     return res.status(404).json({ error: 'Job not found' });
   }
   res.json({ job });
 });
 
-app.post('/api/ai/jobs/:id/cancel', (req, res) => {
-  const cancelled = AIVideoAdapter.cancelJob(req.params.id);
+app.post('/api/ai/jobs/:id/cancel', requireAuth, async (req: AuthenticatedRequest, res) => {
+  const cancelled = await AIVideoAdapter.cancelJob(req.params.id, req.user!.id);
   res.json({ cancelled });
 });
 
-// AI Script & Storyboard Engine
-app.post('/api/ai/script-to-scenes', async (req, res) => {
+// AI Script & Storyboard Engine (Protected)
+app.post('/api/ai/script-to-scenes', requireAuth, aiLimiter, async (req, res) => {
   try {
     const result = await AIScriptAdapter.breakdownScriptToScenes(req.body);
     res.json(result);
@@ -318,8 +414,8 @@ app.post('/api/ai/script-to-scenes', async (req, res) => {
   }
 });
 
-// AI Creative Assistant
-app.post('/api/ai/assistant', async (req, res) => {
+// AI Creative Assistant (Protected)
+app.post('/api/ai/assistant', requireAuth, aiLimiter, async (req, res) => {
   try {
     const result = await AIScriptAdapter.answerCreativeAssistant(req.body);
     res.json(result);
@@ -328,10 +424,13 @@ app.post('/api/ai/assistant', async (req, res) => {
   }
 });
 
-// AI Voice
-app.post('/api/ai/tts', async (req, res) => {
+// AI Voice (Protected)
+app.post('/api/ai/tts', requireAuth, aiLimiter, async (req: AuthenticatedRequest, res) => {
   try {
-    const result = await AIVoiceAdapter.synthesizeSpeech(req.body);
+    const result = await AIVoiceAdapter.synthesizeSpeech({
+      ...req.body,
+      userId: req.user!.id
+    });
     res.json({ result });
   } catch (err: any) {
     if (err instanceof ProviderNotConfiguredError) {
@@ -345,14 +444,18 @@ app.post('/api/ai/tts', async (req, res) => {
   }
 });
 
-// AI Subtitles (Text & Whisper Transcription)
-app.post('/api/ai/transcribe', async (req, res) => {
+// AI Subtitles (Protected)
+app.post('/api/ai/transcribe', requireAuth, aiLimiter, async (req: AuthenticatedRequest, res) => {
   try {
     const { mediaId, language } = req.body;
     if (!mediaId) {
       return res.status(400).json({ error: 'mediaId is required for speech-to-text transcription.' });
     }
-    const result = await AISubtitleAdapter.transcribeMediaWithWhisper(mediaId, language);
+    const result = await AISubtitleAdapter.transcribeMediaWithWhisper(
+      mediaId,
+      req.user!.id,
+      language
+    );
     res.json(result);
   } catch (err: any) {
     if (err instanceof ProviderNotConfiguredError) {
@@ -366,11 +469,11 @@ app.post('/api/ai/transcribe', async (req, res) => {
   }
 });
 
-app.post('/api/ai/subtitles', (req, res) => {
+app.post('/api/ai/subtitles', requireAuth, (req, res) => {
   try {
     const { text, duration, format } = req.body;
     const cues = AISubtitleAdapter.generateCuesFromText(text || '', duration || 10);
-    
+
     let rawOutput = '';
     if (format === 'srt') {
       rawOutput = AISubtitleAdapter.exportToSRT(cues);
@@ -384,8 +487,8 @@ app.post('/api/ai/subtitles', (req, res) => {
   }
 });
 
-// Real FFmpeg Export Pipeline
-app.post('/api/export', (req, res) => {
+// Real FFmpeg Export Pipeline (Protected & User-Scoped)
+app.post('/api/export', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
     const {
       projectId,
@@ -398,7 +501,7 @@ app.post('/api/export', (req, res) => {
       burnSubtitles
     } = req.body;
 
-    const project = projectSnapshot || Database.getProjectById(projectId);
+    const project = projectSnapshot || (await Database.getProjectById(projectId, req.user!.id));
     if (!project) {
       return res.status(404).json({ error: 'Project not found' });
     }
@@ -409,7 +512,8 @@ app.post('/api/export', (req, res) => {
       return res.status(400).json({ error: `Unsupported export format: ${targetFormat}` });
     }
 
-    const job = FFmpegExporter.startExport({
+    const job = await FFmpegExporter.startExport({
+      userId: req.user!.id,
       project,
       format: targetFormat as any,
       resolution: resolution || project.resolution || '1080p',
@@ -428,22 +532,26 @@ app.post('/api/export', (req, res) => {
   }
 });
 
-app.post('/api/export/:jobId/cancel', (req, res) => {
-  const cancelled = FFmpegExporter.cancelExport(req.params.jobId);
+app.post('/api/export/:jobId/cancel', requireAuth, async (req: AuthenticatedRequest, res) => {
+  const cancelled = await FFmpegExporter.cancelExport(req.params.jobId, req.user!.id);
   res.json({ cancelled });
 });
 
-app.get('/api/export/history/:projectId', (req, res) => {
-  const jobs = Database.getJobsByProject(req.params.projectId, 'export');
+app.get('/api/export/history/:projectId', requireAuth, async (req: AuthenticatedRequest, res) => {
+  const jobs = await Database.getJobsByProject(req.params.projectId, req.user!.id, 'export');
   res.json({ exports: jobs });
 });
 
-app.get('/api/export/files/:filename', (req, res) => {
+app.get('/api/export/files/:filename', requireAuth, async (req: AuthenticatedRequest, res) => {
   const safeName = path.basename(req.params.filename);
   const resolvedPath = path.resolve(EXPORTS_DIR, safeName);
 
   if (!resolvedPath.startsWith(path.resolve(EXPORTS_DIR))) {
     return res.status(403).json({ error: 'Access denied' });
+  }
+  const owned = await Database.isExportOwnedByUser(safeName, req.user!.id);
+  if (!owned) {
+    return res.status(403).json({ error: 'You do not have permission to download this export' });
   }
   if (!fs.existsSync(resolvedPath)) {
     return res.status(404).json({ error: 'Exported file not found' });
@@ -461,7 +569,7 @@ app.all('/api/*', (req, res) => {
 });
 
 // Single Page Application Fallback Route
-app.get('*', (req, res) => {
+app.get('*', (_req, res) => {
   res.sendFile(path.join(distPath, 'index.html'));
 });
 

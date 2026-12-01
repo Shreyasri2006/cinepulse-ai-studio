@@ -1,5 +1,7 @@
 import React from 'react';
+import { useAuth } from './context/AuthContext';
 import { useStudio } from './context/StudioContext';
+import { AuthScreen } from './components/auth/AuthScreen';
 import { Header } from './components/common/Header';
 import { Sidebar } from './components/common/Sidebar';
 import { ToastContainer } from './components/common/ToastContainer';
@@ -18,7 +20,23 @@ import { AIAssistantDrawer } from './components/assistant/AIAssistantDrawer';
 import { ExportModal } from './components/export/ExportModal';
 
 export const App: React.FC = () => {
+  const { user, authLoading } = useAuth();
   const { currentView } = useStudio();
+
+  if (authLoading) {
+    return (
+      <div className="flex h-screen w-screen items-center justify-center bg-studio-950 light:bg-slate-100 text-slate-300">
+        <div className="flex flex-col items-center gap-3">
+          <div className="w-9 h-9 rounded-full border-2 border-brand-violet border-t-transparent animate-spin" />
+          <p className="text-xs font-medium text-slate-400">Initializing CinePulse Studio...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <AuthScreen />;
+  }
 
   return (
     <div className="flex flex-col h-screen w-screen overflow-hidden bg-studio-950 light:bg-slate-100 text-slate-100 light:text-slate-900 font-sans">

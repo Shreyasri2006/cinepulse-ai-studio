@@ -88,9 +88,11 @@ CinePulse is an advanced, commercial-grade web studio that combines cutting-edge
 
 ## 🚀 Running Locally
 
-### 1. Install Dependencies
+### 1. Install Dependencies & Initialize Database
 ```bash
 npm install
+npm run db:generate
+npm run db:push
 ```
 
 ### 2. Run in Development Mode
@@ -118,7 +120,15 @@ npx tsx server/test-api.ts
 
 ---
 
-## 📡 Media Storage & FFmpeg Export API Endpoints
+## 🔐 Authentication, Prisma Database & API Endpoints
+- **Prisma ORM Storage**: Projects (`Project`), uploaded media metadata (`MediaAsset`), render/AI jobs (`AIJob`), user accounts (`User`), and opaque session tokens (`Session`) are stored in SQLite via `prisma/schema.prisma` (switchable to PostgreSQL via `DATABASE_URL`).
+- **Per-User Data Isolation**: All projects, uploads, AI jobs, and exported files are scoped to the authenticated user.
+- `GET /api/auth/config` — Public auth configuration (`googleClientId` if configured)
+- `POST /api/auth/register` — Create account (scrypt salted password hash + session token + starter project seed)
+- `POST /api/auth/login` — Authenticate with email/password (`HttpOnly` cookie + bearer token)
+- `POST /api/auth/google` — Authenticate via Google ID token (when `GOOGLE_CLIENT_ID` is configured)
+- `GET /api/auth/me` — Retrieve authenticated user profile
+- `POST /api/auth/logout` — Revoke active session token and clear cookie
 - `GET /api/media` — List uploaded media assets (optional `?type=video|audio|image`)
 - `POST /api/media/upload` — Upload `MP4`, `MOV`, `WEBM`, `MP3`, `WAV`, `PNG`, `JPG` (`multipart/form-data`, `file` field, max 200 MB)
 - `GET /api/media/files/:filename` — Stream media with HTTP Range (`206 Partial Content`) support and path-traversal protection
@@ -145,6 +155,8 @@ Configure in `.env` in the project root or through the in-app **Settings → AI 
 
 ```env
 PORT=3001
+DATABASE_URL="file:./dev.db"
+GOOGLE_CLIENT_ID=
 FFMPEG_PATH=
 RUNWAY_API_KEY=your_runway_key_here
 LUMA_API_KEY=your_luma_key_here

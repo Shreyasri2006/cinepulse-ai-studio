@@ -7,6 +7,7 @@ import { ProviderConfig } from '../services/providerConfig.js';
 import { ProviderNotConfiguredError } from './aiVideoAdapter.js';
 
 export interface TTSRequest {
+  userId: string;
   text: string;
   voiceId: string;
   provider?: 'auto' | 'elevenlabs' | 'openai';
@@ -161,7 +162,7 @@ export class AIVoiceAdapter {
       url: audioUrl,
       createdAt: new Date().toISOString()
     };
-    Database.addMediaAsset(asset);
+    await Database.addMediaAsset(req.userId, asset);
 
     return {
       audioUrl,

@@ -13,6 +13,7 @@ export type ExportAspectRatio = '16:9' | '9:16' | '1:1' | '4:5' | '21:9';
 export type ExportQuality = 'draft' | 'high' | 'maximum';
 
 export interface ExportRequest {
+  userId: string;
   project: Project;
   format: ExportFormat;
   resolution: ExportResolution;
@@ -224,14 +225,14 @@ function calculateProjectDuration(project: Project): number {
 }
 
 export class FFmpegExporter {
-  public static startExport(req: ExportRequest): AIJob {
+  public static async startExport(req: ExportRequest): Promise<AIJob> {
     const safeTitle = (req.project.title || 'cinepulse_export')
       .replace(/[^a-zA-Z0-9_-]/g, '_')
       .slice(0, 40);
     const filename = `${safeTitle}-${req.resolution}-${Date.now()}.${req.format}`;
     const totalDuration = calculateProjectDuration(req.project);
 
-    const job = Database.createJob({
+    const job = await Database.createJob(req.userId, {
       projectId: req.project.id,
       type: 'export',
       status: 'queued',
@@ -250,9 +251,9 @@ export class FFmpegExporter {
     });
 
     // Run export pipeline asynchronously
-    this.executeExportJob(job.id, req, filename, totalDuration).catch(err => {
+    this.executeExportJob(job.id, req, filename, totalDuration).catch(async err => {
       console.error('Unhandled export error:', err);
-      Database.updateJob(job.id, {
+      await Database.updateJob(job.id, {
         status: 'failed',
         error: err?.message || 'Unexpected render error'
       });
@@ -261,12 +262,14 @@ export class FFmpegExporter {
     return job;
   }
 
-  public static cancelExport(jobId: string): boolean {
+  public static async cancelExport(jobId: string, userId: string): Promise<boolean> {
+    const owned = await Database.getJob(jobId, userId);
+    if (!owned) return false;
     const proc = runningProcesses.get(jobId);
     if (proc) {
       proc.kill('SIGKILL');
       runningProcesses.delete(jobId);
-      Database.updateJob(jobId, {
+      await Database.updateJob(jobId, {
         status: 'failed',
         error: 'Export cancelled by user.'
       });
@@ -287,7 +290,7 @@ export class FFmpegExporter {
     if (req.format === 'srt' || req.format === 'vtt') {
       const cues = collectSubtitleCues(req.project);
       if (cues.length === 0) {
-        Database.updateJob(jobId, {
+        await Database.updateJob(jobId, {
           status: 'failed',
           error: 'No active subtitle clips found on the project timeline.'
         });
@@ -300,13 +303,14 @@ export class FFmpegExporter {
 
       fs.writeFileSync(outputPath, content, 'utf-8');
       const stats = fs.statSync(outputPath);
+      const currentJobMeta = (await Database.getJob(jobId))?.metadata;
 
-      Database.updateJob(jobId, {
+      await Database.updateJob(jobId, {
         status: 'completed',
         progress: 100,
         resultUrl: `/api/export/files/${encodeURIComponent(filename)}`,
         metadata: {
-          ...Database.getJob(jobId)?.metadata,
+          ...currentJobMeta,
           sizeBytes: stats.size,
           stage: 'Completed'
         }
@@ -317,12 +321,13 @@ export class FFmpegExporter {
     const ffmpegBin = getFFmpegBinary();
     const { width, height } = getDimensions(req.resolution, req.aspectRatio);
     const fps = req.fps || 30;
+    const preMeta = (await Database.getJob(jobId))?.metadata;
 
-    Database.updateJob(jobId, {
+    await Database.updateJob(jobId, {
       status: 'processing',
       progress: 8,
       metadata: {
-        ...Database.getJob(jobId)?.metadata,
+        ...preMeta,
         width,
         height,
         stage: 'Resolving timeline media...'
@@ -381,10 +386,11 @@ export class FFmpegExporter {
       }
     }
 
-    Database.updateJob(jobId, {
+    const encMeta = (await Database.getJob(jobId))?.metadata;
+    await Database.updateJob(jobId, {
       progress: 15,
       metadata: {
-        ...Database.getJob(jobId)?.metadata,
+        ...encMeta,
         stage: 'Encoding with FFmpeg...'
       }
     });
@@ -587,6 +593,7 @@ export class FFmpegExporter {
       runningProcesses.set(jobId, proc);
 
       let stderrBuffer = '';
+      let lastReportedPct = 15;
 
       proc.stderr.on('data', (chunk: Buffer) => {
         const text = chunk.toString();
@@ -598,9 +605,9 @@ export class FFmpegExporter {
         const encodedSeconds = parseFFmpegTimeSeconds(text);
         if (encodedSeconds !== null && totalDuration > 0) {
           const pct = Math.min(98, Math.max(15, Math.round((encodedSeconds / totalDuration) * 85 + 15)));
-          const existing = Database.getJob(jobId);
-          if (existing && existing.status === 'processing' && pct > existing.progress) {
-            Database.updateJob(jobId, { progress: pct });
+          if (pct > lastReportedPct) {
+            lastReportedPct = pct;
+            Database.updateJob(jobId, { progress: pct }).catch(() => {});
           }
         }
       });
@@ -610,7 +617,7 @@ export class FFmpegExporter {
         reject(err);
       });
 
-      proc.on('close', code => {
+      proc.on('close', async code => {
         runningProcesses.delete(jobId);
 
         // Clean temporary subtitle file if created
@@ -619,16 +626,15 @@ export class FFmpegExporter {
           try { fs.unlinkSync(tempSub); } catch {}
         }
 
-        const currentJob = Database.getJob(jobId);
+        const currentJob = await Database.getJob(jobId);
         if (currentJob?.status === 'failed') {
-          // Already marked cancelled
           resolve();
           return;
         }
 
         if (code === 0 && fs.existsSync(outputPath) && fs.statSync(outputPath).size > 0) {
           const stats = fs.statSync(outputPath);
-          Database.updateJob(jobId, {
+          await Database.updateJob(jobId, {
             status: 'completed',
             progress: 100,
             resultUrl: `/api/export/files/${encodeURIComponent(filename)}`,
@@ -641,7 +647,7 @@ export class FFmpegExporter {
           resolve();
         } else {
           const tailErr = stderrBuffer.split('\n').slice(-6).join(' ').trim();
-          Database.updateJob(jobId, {
+          await Database.updateJob(jobId, {
             status: 'failed',
             error: tailErr || `FFmpeg exited with code ${code}`
           });

@@ -1,4 +1,14 @@
-import { Project, VideoStyleOption, VoiceProfile, AIJob, Scene, MediaAsset, ProviderStatusInfo, ProviderId } from '../types';
+import {
+  Project,
+  VideoStyleOption,
+  VoiceProfile,
+  AIJob,
+  Scene,
+  MediaAsset,
+  ProviderStatusInfo,
+  ProviderId,
+  AuthUser
+} from '../types';
 import {
   FALLBACK_VIDEO_STYLES,
   FALLBACK_VOICE_PROFILES,
@@ -7,8 +17,102 @@ import {
 } from '../data/fallbackCatalog';
 
 const API_BASE = '/api';
+const TOKEN_KEY = 'cinepulse_auth_token';
+
+function getStoredToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function setStoredToken(token: string | null) {
+  try {
+    if (token) localStorage.setItem(TOKEN_KEY, token);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function authFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  const token = getStoredToken();
+  const headers = new Headers(init.headers || {});
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  return fetch(url, {
+    ...init,
+    credentials: 'include',
+    headers
+  });
+}
 
 export const ApiService = {
+  // Authentication
+  async getAuthConfig(): Promise<{ googleClientId: string | null }> {
+    try {
+      const res = await authFetch(`${API_BASE}/auth/config`);
+      if (!res.ok) return { googleClientId: null };
+      const ct = res.headers.get('content-type') || '';
+      if (!ct.includes('application/json')) return { googleClientId: null };
+      return await res.json();
+    } catch {
+      return { googleClientId: null };
+    }
+  },
+
+  async getMe(): Promise<{ user: AuthUser | null; staticMode: boolean }> {
+    try {
+      const res = await authFetch(`${API_BASE}/auth/me`);
+      const ct = res.headers.get('content-type') || '';
+      if (res.status === 404 && !ct.includes('application/json')) {
+        return { user: null, staticMode: true };
+      }
+      if (!res.ok) {
+        return { user: null, staticMode: false };
+      }
+      const data = await res.json();
+      return { user: data.user || null, staticMode: false };
+    } catch {
+      return { user: null, staticMode: true };
+    }
+  },
+
+  async login(email: string, password: string): Promise<{ user: AuthUser; token: string }> {
+    const res = await authFetch(`${API_BASE}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Invalid email or password');
+    if (data.token) setStoredToken(data.token);
+    return data;
+  },
+
+  async register(name: string, email: string, password: string): Promise<{ user: AuthUser; token: string }> {
+    const res = await authFetch(`${API_BASE}/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, email, password })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Registration failed');
+    if (data.token) setStoredToken(data.token);
+    return data;
+  },
+
+  async logout(): Promise<void> {
+    try {
+      await authFetch(`${API_BASE}/auth/logout`, { method: 'POST' });
+    } catch {
+      // ignore
+    }
+    setStoredToken(null);
+  },
+
   // Projects
   async getProjects(params?: { search?: string; style?: string; trash?: boolean; sort?: string }): Promise<Project[]> {
     try {
@@ -18,7 +122,8 @@ export const ApiService = {
       if (params?.trash !== undefined) q.append('trash', String(params.trash));
       if (params?.sort) q.append('sort', params.sort);
 
-      const res = await fetch(`${API_BASE}/projects?${q.toString()}`);
+      const res = await authFetch(`${API_BASE}/projects?${q.toString()}`);
+      if (res.status === 401) return [];
       if (!res.ok) throw new Error('Failed to fetch projects');
       const data = await res.json();
       return data.projects || [];
@@ -30,7 +135,8 @@ export const ApiService = {
 
   async getProjectById(id: string): Promise<Project | null> {
     try {
-      const res = await fetch(`${API_BASE}/projects/${id}`);
+      const res = await authFetch(`${API_BASE}/projects/${id}`);
+      if (res.status === 401) return null;
       if (!res.ok) throw new Error('Failed to fetch project');
       const data = await res.json();
       return data.project || null;
@@ -43,15 +149,21 @@ export const ApiService = {
 
   async createProject(data: Partial<Project>): Promise<Project> {
     try {
-      const res = await fetch(`${API_BASE}/projects`, {
+      const res = await authFetch(`${API_BASE}/projects`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data)
       });
+      if (res.status === 401) {
+        const err: any = new Error('Authentication required');
+        err.status = 401;
+        throw err;
+      }
       if (!res.ok) throw new Error('Failed to create project');
       const result = await res.json();
       return result.project;
-    } catch (e) {
+    } catch (e: any) {
+      if (e?.status === 401) throw e;
       console.warn('API createProject fallback:', e);
       const newProj: Project = {
         id: 'proj-' + Date.now(),
@@ -105,11 +217,12 @@ export const ApiService = {
 
   async updateProject(id: string, updates: Partial<Project>, actionSummary?: string): Promise<Project | null> {
     try {
-      const res = await fetch(`${API_BASE}/projects/${id}`, {
+      const res = await authFetch(`${API_BASE}/projects/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ updates, actionSummary })
       });
+      if (res.status === 401) return null;
       if (!res.ok) throw new Error('Failed to update project');
       const data = await res.json();
       return data.project;
@@ -128,7 +241,7 @@ export const ApiService = {
 
   async duplicateProject(id: string): Promise<Project | null> {
     try {
-      const res = await fetch(`${API_BASE}/projects/${id}/duplicate`, { method: 'POST' });
+      const res = await authFetch(`${API_BASE}/projects/${id}/duplicate`, { method: 'POST' });
       if (!res.ok) throw new Error('Failed to duplicate project');
       const data = await res.json();
       return data.project;
@@ -140,7 +253,8 @@ export const ApiService = {
 
   async softDeleteProject(id: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/projects/${id}`, { method: 'DELETE' });
+      const res = await authFetch(`${API_BASE}/projects/${id}`, { method: 'DELETE' });
+      if (res.status === 401) return false;
       return res.ok;
     } catch (e) {
       const all = this.getLocalProjects();
@@ -156,7 +270,8 @@ export const ApiService = {
 
   async restoreProject(id: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/projects/${id}/restore`, { method: 'POST' });
+      const res = await authFetch(`${API_BASE}/projects/${id}/restore`, { method: 'POST' });
+      if (res.status === 401) return false;
       return res.ok;
     } catch (e) {
       const all = this.getLocalProjects(true);
@@ -172,7 +287,8 @@ export const ApiService = {
 
   async purgeProject(id: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/projects/${id}/purge`, { method: 'DELETE' });
+      const res = await authFetch(`${API_BASE}/projects/${id}/purge`, { method: 'DELETE' });
+      if (res.status === 401) return false;
       return res.ok;
     } catch (e) {
       let all = this.getLocalProjects(true);
@@ -184,7 +300,8 @@ export const ApiService = {
 
   async emptyTrash(): Promise<number> {
     try {
-      const res = await fetch(`${API_BASE}/trash/empty`, { method: 'DELETE' });
+      const res = await authFetch(`${API_BASE}/trash/empty`, { method: 'DELETE' });
+      if (res.status === 401) return 0;
       const data = await res.json();
       return data.count || 0;
     } catch (e) {
@@ -232,7 +349,7 @@ export const ApiService = {
   // Secure Provider Configuration & Status
   async getProvidersStatus(): Promise<ProviderStatusInfo[]> {
     try {
-      const res = await fetch(`${API_BASE}/providers/status`);
+      const res = await authFetch(`${API_BASE}/providers/status`);
       if (!res.ok) return [];
       const data = await res.json();
       return data.providers || [];
@@ -242,7 +359,7 @@ export const ApiService = {
   },
 
   async saveProviderKeys(keys: Partial<Record<ProviderId, string>>): Promise<ProviderStatusInfo[]> {
-    const res = await fetch(`${API_BASE}/providers/config`, {
+    const res = await authFetch(`${API_BASE}/providers/config`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ keys })
@@ -253,7 +370,7 @@ export const ApiService = {
   },
 
   async clearProviderKey(providerId: ProviderId): Promise<ProviderStatusInfo[]> {
-    const res = await fetch(`${API_BASE}/providers/config/${encodeURIComponent(providerId)}`, {
+    const res = await authFetch(`${API_BASE}/providers/config/${encodeURIComponent(providerId)}`, {
       method: 'DELETE'
     });
     const data = await res.json().catch(() => ({}));
@@ -264,7 +381,7 @@ export const ApiService = {
   async testProviderConnection(
     providerId: ProviderId
   ): Promise<{ ok: boolean; status: number; message: string }> {
-    const res = await fetch(`${API_BASE}/providers/${encodeURIComponent(providerId)}/test`, {
+    const res = await authFetch(`${API_BASE}/providers/${encodeURIComponent(providerId)}/test`, {
       method: 'POST'
     });
     const data = await res.json().catch(() => ({ ok: false, status: res.status, message: 'Test failed' }));
@@ -273,7 +390,7 @@ export const ApiService = {
 
   // AI Video Generation
   async generateVideo(payload: any): Promise<AIJob> {
-    const res = await fetch(`${API_BASE}/ai/generate-video`, {
+    const res = await authFetch(`${API_BASE}/ai/generate-video`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -292,7 +409,7 @@ export const ApiService = {
 
   async cancelJob(id: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/ai/jobs/${encodeURIComponent(id)}/cancel`, {
+      const res = await authFetch(`${API_BASE}/ai/jobs/${encodeURIComponent(id)}/cancel`, {
         method: 'POST'
       });
       const data = await res.json();
@@ -310,7 +427,7 @@ export const ApiService = {
     pitch?: number;
     emotion?: string;
   }): Promise<any> {
-    const res = await fetch(`${API_BASE}/ai/tts`, {
+    const res = await authFetch(`${API_BASE}/ai/tts`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -327,7 +444,7 @@ export const ApiService = {
   },
 
   async transcribeMedia(mediaId: string, language?: string): Promise<{ cues: any[]; text: string; provider: string }> {
-    const res = await fetch(`${API_BASE}/ai/transcribe`, {
+    const res = await authFetch(`${API_BASE}/ai/transcribe`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ mediaId, language })
@@ -345,7 +462,7 @@ export const ApiService = {
 
   async getJob(id: string): Promise<AIJob | null> {
     try {
-      const res = await fetch(`${API_BASE}/ai/jobs/${id}`);
+      const res = await authFetch(`${API_BASE}/ai/jobs/${id}`);
       if (!res.ok) return null;
       const data = await res.json();
       return data.job;
@@ -357,7 +474,7 @@ export const ApiService = {
   // AI Script to Scenes
   async scriptToScenes(payload: { script: string; style: string; targetDuration?: number; voiceId?: string }): Promise<Scene[]> {
     try {
-      const res = await fetch(`${API_BASE}/ai/script-to-scenes`, {
+      const res = await authFetch(`${API_BASE}/ai/script-to-scenes`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -395,7 +512,7 @@ export const ApiService = {
   // AI Assistant
   async askAssistant(message: string, context?: any): Promise<string> {
     try {
-      const res = await fetch(`${API_BASE}/ai/assistant`, {
+      const res = await authFetch(`${API_BASE}/ai/assistant`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message, context })
@@ -412,7 +529,8 @@ export const ApiService = {
   async getUploadedMedia(type?: string): Promise<MediaAsset[]> {
     try {
       const q = type && type !== 'all' ? `?type=${encodeURIComponent(type)}` : '';
-      const res = await fetch(`${API_BASE}/media${q}`);
+      const res = await authFetch(`${API_BASE}/media${q}`);
+      if (res.status === 401) return [];
       if (!res.ok) throw new Error('Failed to load uploaded media');
       const data = await res.json();
       return data.media || [];
@@ -435,6 +553,9 @@ export const ApiService = {
       if (metadata.height !== undefined) formData.append('height', String(metadata.height));
 
       xhr.open('POST', `${API_BASE}/media/upload`);
+      xhr.withCredentials = true;
+      const tok = getStoredToken();
+      if (tok) xhr.setRequestHeader('Authorization', `Bearer ${tok}`);
 
       xhr.upload.onprogress = event => {
         if (event.lengthComputable && onProgress) {
@@ -501,7 +622,7 @@ export const ApiService = {
 
   async deleteMediaAsset(id: string): Promise<boolean> {
     if (id.startsWith('local-media-')) return true;
-    const res = await fetch(`${API_BASE}/media/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const res = await authFetch(`${API_BASE}/media/${encodeURIComponent(id)}`, { method: 'DELETE' });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
       throw new Error(data.error || 'Failed to delete media asset');
@@ -520,7 +641,7 @@ export const ApiService = {
     qualityPreset: string;
     burnSubtitles: boolean;
   }): Promise<AIJob> {
-    const res = await fetch(`${API_BASE}/export`, {
+    const res = await authFetch(`${API_BASE}/export`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -539,7 +660,7 @@ export const ApiService = {
 
   async cancelExport(jobId: string): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/export/${encodeURIComponent(jobId)}/cancel`, {
+      const res = await authFetch(`${API_BASE}/export/${encodeURIComponent(jobId)}/cancel`, {
         method: 'POST'
       });
       const data = await res.json();
@@ -551,7 +672,7 @@ export const ApiService = {
 
   async getExportHistory(projectId: string): Promise<AIJob[]> {
     try {
-      const res = await fetch(`${API_BASE}/export/history/${encodeURIComponent(projectId)}`);
+      const res = await authFetch(`${API_BASE}/export/history/${encodeURIComponent(projectId)}`);
       if (!res.ok) return [];
       const data = await res.json();
       return data.exports || [];
@@ -563,7 +684,7 @@ export const ApiService = {
   // Subtitles
   async generateSubtitles(text: string, duration: number, format: 'srt' | 'vtt'): Promise<{ cues: any[]; rawOutput: string }> {
     try {
-      const res = await fetch(`${API_BASE}/ai/subtitles`, {
+      const res = await authFetch(`${API_BASE}/ai/subtitles`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text, duration, format })

@@ -50,6 +50,7 @@ export class AISubtitleAdapter {
 
   public static async transcribeMediaWithWhisper(
     mediaId: string,
+    userId: string,
     language?: string
   ): Promise<{ cues: SubtitleCue[]; text: string; provider: string }> {
     const openaiKey = ProviderConfig.getKey('openai');
@@ -60,7 +61,7 @@ export class AISubtitleAdapter {
       );
     }
 
-    const asset = Database.getMediaAssetById(mediaId);
+    const asset = await Database.getMediaAssetById(mediaId, userId);
     if (!asset) {
       throw new Error('Media asset not found');
     }

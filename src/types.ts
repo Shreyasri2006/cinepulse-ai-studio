@@ -169,6 +169,15 @@ export interface ProviderStatusInfo {
   docsUrl: string;
 }
 
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  authProvider: string;
+  avatarUrl?: string | null;
+  createdAt: string;
+}
+
 export type StudioView =
   | 'dashboard'
   | 'generator'

@@ -8,6 +8,7 @@ import { ProviderConfig, ProviderId } from '../services/providerConfig.js';
 export type VideoProviderChoice = 'auto' | 'runway' | 'luma' | 'replicate' | 'openai';
 
 export interface VideoGenRequest {
+  userId: string;
   projectId: string;
   prompt: string;
   negativePrompt?: string;
@@ -36,7 +37,11 @@ export class ProviderNotConfiguredError extends Error {
 
 const cancelledJobs = new Set<string>();
 
-async function saveGeneratedVideoLocally(videoUrl: string, prefix: string): Promise<string> {
+async function saveGeneratedVideoLocally(
+  userId: string,
+  videoUrl: string,
+  prefix: string
+): Promise<string> {
   try {
     const res = await fetch(videoUrl);
     if (!res.ok) return videoUrl;
@@ -60,7 +65,7 @@ async function saveGeneratedVideoLocally(videoUrl: string, prefix: string): Prom
       url: localUrl,
       createdAt: new Date().toISOString()
     };
-    Database.addMediaAsset(asset);
+    await Database.addMediaAsset(userId, asset);
     return localUrl;
   } catch {
     return videoUrl;
@@ -68,11 +73,11 @@ async function saveGeneratedVideoLocally(videoUrl: string, prefix: string): Prom
 }
 
 export class AIVideoAdapter {
-  public static cancelJob(jobId: string): boolean {
-    const job = Database.getJob(jobId);
+  public static async cancelJob(jobId: string, userId: string): Promise<boolean> {
+    const job = await Database.getJob(jobId, userId);
     if (!job || job.status === 'completed' || job.status === 'failed') return false;
     cancelledJobs.add(jobId);
-    Database.updateJob(jobId, {
+    await Database.updateJob(jobId, {
       status: 'failed',
       error: 'Generation cancelled by user.'
     });
@@ -117,7 +122,7 @@ export class AIVideoAdapter {
       .filter(Boolean)
       .join('. ');
 
-    const job = Database.createJob({
+    const job = await Database.createJob(req.userId, {
       projectId: req.projectId,
       type: req.sourceImageUrl ? 'image-to-video' : 'text-to-video',
       status: 'queued',
@@ -136,9 +141,9 @@ export class AIVideoAdapter {
       }
     });
 
-    this.runProviderPipeline(job.id, resolved.id, resolved.key, enrichedPrompt, req).catch(err => {
+    this.runProviderPipeline(job.id, resolved.id, resolved.key, enrichedPrompt, req).catch(async err => {
       if (!cancelledJobs.has(job.id)) {
-        Database.updateJob(job.id, {
+        await Database.updateJob(job.id, {
           status: 'failed',
           error: err?.message || `AI provider (${resolved.id}) request failed.`
         });
@@ -155,7 +160,7 @@ export class AIVideoAdapter {
     prompt: string,
     req: VideoGenRequest
   ) {
-    Database.updateJob(jobId, { status: 'processing', progress: 15 });
+    await Database.updateJob(jobId, { status: 'processing', progress: 15 });
 
     let externalResultUrl = '';
 
@@ -173,14 +178,15 @@ export class AIVideoAdapter {
 
     if (cancelledJobs.has(jobId)) return;
 
-    const finalUrl = await saveGeneratedVideoLocally(externalResultUrl, `ai-${provider}`);
+    const finalUrl = await saveGeneratedVideoLocally(req.userId, externalResultUrl, `ai-${provider}`);
+    const curMeta = (await Database.getJob(jobId))?.metadata;
 
-    Database.updateJob(jobId, {
+    await Database.updateJob(jobId, {
       status: 'completed',
       progress: 100,
       resultUrl: finalUrl,
       metadata: {
-        ...Database.getJob(jobId)?.metadata,
+        ...curMeta,
         stage: 'Completed'
       }
     });
@@ -216,9 +222,10 @@ export class AIVideoAdapter {
       throw new Error(created.detail || created.message || `Luma API error (${createRes.status})`);
     }
 
-    Database.updateJob(jobId, {
+    const curMetaLuma = (await Database.getJob(jobId))?.metadata;
+    await Database.updateJob(jobId, {
       progress: 30,
-      metadata: { ...Database.getJob(jobId)?.metadata, externalId: created.id, stage: 'Luma Dream Machine rendering...' }
+      metadata: { ...curMetaLuma, externalId: created.id, stage: 'Luma Dream Machine rendering...' }
     });
 
     for (let attempt = 0; attempt < 90; attempt++) {
@@ -271,9 +278,10 @@ export class AIVideoAdapter {
       throw new Error(created.error || created.message || `Runway API error (${createRes.status})`);
     }
 
-    Database.updateJob(jobId, {
+    const curMetaRunway = (await Database.getJob(jobId))?.metadata;
+    await Database.updateJob(jobId, {
       progress: 30,
-      metadata: { ...Database.getJob(jobId)?.metadata, externalId: created.id, stage: 'Runway Gen-3 rendering...' }
+      metadata: { ...curMetaRunway, externalId: created.id, stage: 'Runway Gen-3 rendering...' }
     });
 
     for (let attempt = 0; attempt < 90; attempt++) {
@@ -323,9 +331,10 @@ export class AIVideoAdapter {
       throw new Error(pred.detail || pred.error || `Replicate API error (${createRes.status})`);
     }
 
-    Database.updateJob(jobId, {
+    const curMetaRep = (await Database.getJob(jobId))?.metadata;
+    await Database.updateJob(jobId, {
       progress: 25,
-      metadata: { ...Database.getJob(jobId)?.metadata, externalId: pred.id, stage: 'Replicate model rendering...' }
+      metadata: { ...curMetaRep, externalId: pred.id, stage: 'Replicate model rendering...' }
     });
 
     for (let attempt = 0; attempt < 90; attempt++) {

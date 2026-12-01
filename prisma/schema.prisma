@@ -1,0 +1,96 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String       @id @default(cuid())
+  email        String       @unique
+  name         String
+  passwordHash String?
+  authProvider String       @default("local")
+  avatarUrl    String?
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  sessions     Session[]
+  projects     Project[]
+  mediaAssets  MediaAsset[]
+  jobs         AIJob[]
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+model Project {
+  id           String   @id
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title        String
+  description  String
+  aspectRatio  String   @default("16:9")
+  resolution   String   @default("1080p")
+  fps          Int      @default(30)
+  duration     Float    @default(10)
+  thumbnail    String
+  isTrash      Boolean  @default(false)
+  version      Int      @default(1)
+  tagsJson     String   @default("[]")
+  scenesJson   String   @default("[]")
+  tracksJson   String   @default("[]")
+  settingsJson String   @default("{}")
+  historyJson  String   @default("[]")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([userId, isTrash])
+}
+
+model MediaAsset {
+  id           String   @id
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name         String
+  originalName String
+  filename     String
+  type         String
+  mimeType     String
+  extension    String
+  size         Int
+  duration     Float?
+  width        Int?
+  height       Int?
+  url          String
+  createdAt    DateTime @default(now())
+
+  @@index([userId, type])
+  @@index([filename])
+}
+
+model AIJob {
+  id           String   @id
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  projectId    String
+  type         String
+  status       String
+  progress     Int      @default(0)
+  resultUrl    String?
+  error        String?
+  metadataJson String   @default("{}")
+  createdAt    DateTime @default(now())
+
+  @@index([userId, projectId])
+}

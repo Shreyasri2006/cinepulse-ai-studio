@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useRef } from 'r
 import { Project, StudioView, VideoStyleOption, VoiceProfile, TimelineClip, MediaAsset, TimelineTrack } from '../types';
 import { ApiService } from '../services/api';
 import { validateMediaFile, extractMediaMetadata } from '../utils/media';
+import { useAuth } from './AuthContext';
 
 interface Toast {
   id: string;
@@ -136,6 +137,8 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     activeProjectRef.current = activeProject;
   }, [activeProject]);
 
+  const { user } = useAuth();
+
   const loadMediaAssets = async () => {
     try {
       setMediaLoading(true);
@@ -149,8 +152,25 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   useEffect(() => {
+    if (!user) {
+      setProjects([]);
+      setActiveProject(null);
+      setMediaAssets([]);
+      setLoading(false);
+      return;
+    }
+
     const initData = async () => {
-      await loadProjects();
+      setLoading(true);
+      try {
+        const list = await ApiService.getProjects();
+        setProjects(list);
+        setActiveProject(list.length > 0 ? list[0] : null);
+      } catch (e) {
+        console.error('Failed to load projects:', e);
+      } finally {
+        setLoading(false);
+      }
       const loadedStyles = await ApiService.getStyles();
       setStyles(loadedStyles);
       const loadedVoices = await ApiService.getVoices();
@@ -158,7 +178,7 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       await loadMediaAssets();
     };
     initData();
-  }, []);
+  }, [user?.id]);
 
   const selectProject = async (id: string) => {
     const proj = await ApiService.getProjectById(id);
