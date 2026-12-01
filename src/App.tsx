@@ -21,7 +21,7 @@ export const App: React.FC = () => {
   const { currentView } = useStudio();
 
   return (
-    <div className="flex flex-col h-screen w-screen overflow-hidden bg-studio-950 text-slate-100 font-sans">
+    <div className="flex flex-col h-screen w-screen overflow-hidden bg-studio-950 light:bg-slate-100 text-slate-100 light:text-slate-900 font-sans">
       {/* Studio Master Header */}
       <Header />
 

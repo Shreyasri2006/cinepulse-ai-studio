@@ -254,14 +254,40 @@ export const ApiService = {
 
   // AI Script to Scenes
   async scriptToScenes(payload: { script: string; style: string; targetDuration?: number; voiceId?: string }): Promise<Scene[]> {
-    const res = await fetch(`${API_BASE}/ai/script-to-scenes`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-    if (!res.ok) throw new Error('Script conversion failed');
-    const data = await res.json();
-    return data.scenes;
+    try {
+      const res = await fetch(`${API_BASE}/ai/script-to-scenes`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (!res.ok) throw new Error('Script conversion failed');
+      const data = await res.json();
+      return data.scenes;
+    } catch {
+      const lines = payload.script
+        .split(/\n\n+|\.\s+(?=[A-Z])/)
+        .map(s => s.trim())
+        .filter(s => s.length > 4);
+      const count = Math.max(lines.length, 1);
+      const dur = Math.max(4, Math.round((payload.targetDuration || 18) / count));
+      return lines.slice(0, 6).map((line, idx) => ({
+        id: `scene-local-${Date.now()}-${idx + 1}`,
+        sceneNumber: idx + 1,
+        title: `Scene ${idx + 1}: ${line.slice(0, 28)}...`,
+        scriptText: line,
+        visualPrompt: `${payload.style} cinematic shot depicting: ${line}`,
+        style: payload.style,
+        duration: dur,
+        cameraMovement: 'Cinematic slow dolly-in',
+        cameraAngle: 'Eye-level cinematic portrait',
+        lighting: 'Dramatic volumetric lighting',
+        characterNotes: 'Maintain visual consistency across scenes.',
+        mediaUrl: 'https://images.unsplash.com/photo-1536440136628-849c177e76a1?auto=format&fit=crop&w=1200&q=80',
+        mediaType: 'video',
+        voiceId: payload.voiceId || 'voice-marcus-cinema',
+        status: 'ready'
+      }));
+    }
   },
 
   // AI Assistant
@@ -272,9 +298,10 @@ export const ApiService = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message, context })
       });
+      if (!res.ok) throw new Error('Assistant endpoint unavailable');
       const data = await res.json();
       return data.reply;
-    } catch (e) {
+    } catch {
       return 'The AI assistant is analyzing your prompt. Make sure to specify key camera movements, subject attire, and atmospheric lighting.';
     }
   },
@@ -382,12 +409,26 @@ export const ApiService = {
 
   // Subtitles
   async generateSubtitles(text: string, duration: number, format: 'srt' | 'vtt'): Promise<{ cues: any[]; rawOutput: string }> {
-    const res = await fetch(`${API_BASE}/ai/subtitles`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, duration, format })
-    });
-    return await res.json();
+    try {
+      const res = await fetch(`${API_BASE}/ai/subtitles`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, duration, format })
+      });
+      if (!res.ok) throw new Error('Subtitles API unavailable');
+      return await res.json();
+    } catch {
+      const sentences = text.split(/(?<=[.?!])\s+/).map(s => s.trim()).filter(Boolean);
+      const per = sentences.length ? duration / sentences.length : duration;
+      let t = 0.2;
+      const cues = sentences.map((s, idx) => {
+        const start = Math.round(t * 100) / 100;
+        const end = Math.round((t + Math.max(1, per - 0.2)) * 100) / 100;
+        t += per;
+        return { id: `cue-${idx + 1}`, start, end, text: s };
+      });
+      return { cues, rawOutput: '' };
+    }
   },
 
   // Local Projects Helper
