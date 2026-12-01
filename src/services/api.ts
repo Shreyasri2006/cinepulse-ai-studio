@@ -1,4 +1,4 @@
-import { Project, VideoStyleOption, VoiceProfile, AIJob, Scene, MediaAsset } from '../types';
+import { Project, VideoStyleOption, VoiceProfile, AIJob, Scene, MediaAsset, ProviderStatusInfo, ProviderId } from '../types';
 import {
   FALLBACK_VIDEO_STYLES,
   FALLBACK_VOICE_PROFILES,
@@ -229,6 +229,48 @@ export const ApiService = {
     }
   },
 
+  // Secure Provider Configuration & Status
+  async getProvidersStatus(): Promise<ProviderStatusInfo[]> {
+    try {
+      const res = await fetch(`${API_BASE}/providers/status`);
+      if (!res.ok) return [];
+      const data = await res.json();
+      return data.providers || [];
+    } catch {
+      return [];
+    }
+  },
+
+  async saveProviderKeys(keys: Partial<Record<ProviderId, string>>): Promise<ProviderStatusInfo[]> {
+    const res = await fetch(`${API_BASE}/providers/config`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ keys })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Failed to save provider credentials on server');
+    return data.providers || [];
+  },
+
+  async clearProviderKey(providerId: ProviderId): Promise<ProviderStatusInfo[]> {
+    const res = await fetch(`${API_BASE}/providers/config/${encodeURIComponent(providerId)}`, {
+      method: 'DELETE'
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Failed to clear provider key');
+    return data.providers || [];
+  },
+
+  async testProviderConnection(
+    providerId: ProviderId
+  ): Promise<{ ok: boolean; status: number; message: string }> {
+    const res = await fetch(`${API_BASE}/providers/${encodeURIComponent(providerId)}/test`, {
+      method: 'POST'
+    });
+    const data = await res.json().catch(() => ({ ok: false, status: res.status, message: 'Test failed' }));
+    return data;
+  },
+
   // AI Video Generation
   async generateVideo(payload: any): Promise<AIJob> {
     const res = await fetch(`${API_BASE}/ai/generate-video`, {
@@ -236,9 +278,69 @@ export const ApiService = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
-    if (!res.ok) throw new Error('Video generation request failed');
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err: any = new Error(
+        data.error ||
+          'AI video generation requires the local CinePulse backend and a configured video provider key.'
+      );
+      err.code = data.code || (res.status === 428 ? 'PROVIDER_NOT_CONFIGURED' : 'GENERATION_FAILED');
+      throw err;
+    }
     return data.job;
+  },
+
+  async cancelJob(id: string): Promise<boolean> {
+    try {
+      const res = await fetch(`${API_BASE}/ai/jobs/${encodeURIComponent(id)}/cancel`, {
+        method: 'POST'
+      });
+      const data = await res.json();
+      return !!data.cancelled;
+    } catch {
+      return false;
+    }
+  },
+
+  async synthesizeVoice(payload: {
+    text: string;
+    voiceId: string;
+    provider?: 'auto' | 'elevenlabs' | 'openai';
+    speed?: number;
+    pitch?: number;
+    emotion?: string;
+  }): Promise<any> {
+    const res = await fetch(`${API_BASE}/ai/tts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err: any = new Error(
+        data.error || 'AI voice synthesis requires the backend and an ElevenLabs or OpenAI key.'
+      );
+      err.code = data.code || (res.status === 428 ? 'PROVIDER_NOT_CONFIGURED' : 'TTS_FAILED');
+      throw err;
+    }
+    return data.result;
+  },
+
+  async transcribeMedia(mediaId: string, language?: string): Promise<{ cues: any[]; text: string; provider: string }> {
+    const res = await fetch(`${API_BASE}/ai/transcribe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mediaId, language })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err: any = new Error(
+        data.error || 'Whisper audio transcription requires the backend and an OpenAI API key.'
+      );
+      err.code = data.code || (res.status === 428 ? 'PROVIDER_NOT_CONFIGURED' : 'TRANSCRIPTION_FAILED');
+      throw err;
+    }
+    return data;
   },
 
   async getJob(id: string): Promise<AIJob | null> {

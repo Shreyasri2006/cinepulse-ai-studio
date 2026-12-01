@@ -1,6 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useStudio } from '../../context/StudioContext';
 import { useTheme } from '../../context/ThemeContext';
+import { ApiService } from '../../services/api';
+import { ProviderId, ProviderStatusInfo } from '../../types';
 import {
   Settings,
   Key,
@@ -9,47 +11,144 @@ import {
   Sun,
   Monitor,
   CheckCircle2,
-  Cpu,
   ShieldCheck,
-  Save
+  Save,
+  RefreshCw,
+  Trash2,
+  AlertCircle,
+  ExternalLink,
+  Plug
 } from 'lucide-react';
 
+const DEFAULT_PROVIDER_LIST: ProviderStatusInfo[] = [
+  {
+    id: 'openai',
+    name: 'OpenAI (GPT, Whisper STT, TTS, Sora)',
+    capabilities: ['script', 'assistant', 'tts', 'stt', 'video'],
+    configured: false,
+    source: 'none',
+    docsUrl: 'https://platform.openai.com/api-keys'
+  },
+  {
+    id: 'runway',
+    name: 'Runway ML (Gen-3 / Gen-4 Video)',
+    capabilities: ['video', 'image-to-video'],
+    configured: false,
+    source: 'none',
+    docsUrl: 'https://dev.runwayml.com/'
+  },
+  {
+    id: 'luma',
+    name: 'Luma Labs (Dream Machine)',
+    capabilities: ['video', 'image-to-video'],
+    configured: false,
+    source: 'none',
+    docsUrl: 'https://lumalabs.ai/dream-machine/api'
+  },
+  {
+    id: 'replicate',
+    name: 'Replicate (Minimax / Kling / Flux Video)',
+    capabilities: ['video', 'image-to-video'],
+    configured: false,
+    source: 'none',
+    docsUrl: 'https://replicate.com/account/api-tokens'
+  },
+  {
+    id: 'elevenlabs',
+    name: 'ElevenLabs (AI Voice Synthesis)',
+    capabilities: ['tts'],
+    configured: false,
+    source: 'none',
+    docsUrl: 'https://elevenlabs.io/app/settings/api-keys'
+  }
+];
+
 export const SettingsView: React.FC = () => {
-  const { theme, setTheme, resolvedTheme } = useTheme();
+  const { theme, setTheme } = useTheme();
   const { activeProject, updateActiveProject, showToast } = useStudio();
 
-  // API Keys state
-  const [runwayKey, setRunwayKey] = useState(localStorage.getItem('cinepulse_runway_key') || '');
-  const [lumaKey, setLumaKey] = useState(localStorage.getItem('cinepulse_luma_key') || '');
-  const [openaiKey, setOpenaiKey] = useState(localStorage.getItem('cinepulse_openai_key') || '');
-  const [elevenlabsKey, setElevenlabsKey] = useState(localStorage.getItem('cinepulse_elevenlabs_key') || '');
+  const [providers, setProviders] = useState<ProviderStatusInfo[]>(DEFAULT_PROVIDER_LIST);
+  const [keyInputs, setKeyInputs] = useState<Partial<Record<ProviderId, string>>>({});
+  const [saving, setSaving] = useState(false);
+  const [testingId, setTestingId] = useState<ProviderId | null>(null);
+  const [testResults, setTestResults] = useState<
+    Partial<Record<ProviderId, { ok: boolean; message: string }>>
+  >({});
 
-  // Studio preferences
   const [defaultResolution, setDefaultResolution] = useState(activeProject?.resolution || '1080p');
-  const [autoSaveEnabled, setAutoSaveEnabled] = useState(true);
 
-  const handleSaveSettings = () => {
-    localStorage.setItem('cinepulse_runway_key', runwayKey);
-    localStorage.setItem('cinepulse_luma_key', lumaKey);
-    localStorage.setItem('cinepulse_openai_key', openaiKey);
-    localStorage.setItem('cinepulse_elevenlabs_key', elevenlabsKey);
+  useEffect(() => {
+    const loadStatus = async () => {
+      const list = await ApiService.getProvidersStatus();
+      if (list.length > 0) setProviders(list);
+    };
+    loadStatus();
+  }, []);
 
-    if (activeProject) {
-      updateActiveProject({ resolution: defaultResolution });
+  const handleSaveSettings = async () => {
+    try {
+      setSaving(true);
+      const nonEmptyKeys: Partial<Record<ProviderId, string>> = {};
+      (Object.keys(keyInputs) as ProviderId[]).forEach(id => {
+        const val = keyInputs[id]?.trim();
+        if (val) nonEmptyKeys[id] = val;
+      });
+
+      if (Object.keys(nonEmptyKeys).length > 0) {
+        const updated = await ApiService.saveProviderKeys(nonEmptyKeys);
+        if (updated.length > 0) setProviders(updated);
+        setKeyInputs({});
+      }
+
+      if (activeProject) {
+        await updateActiveProject({ resolution: defaultResolution });
+      }
+
+      showToast('Studio settings & server-side credentials saved securely!', 'success');
+    } catch (err: any) {
+      showToast(err.message || 'Failed to save provider credentials', 'error');
+    } finally {
+      setSaving(false);
     }
+  };
 
-    showToast('Studio settings and API credentials saved securely!', 'success');
+  const handleClearKey = async (id: ProviderId) => {
+    try {
+      const updated = await ApiService.clearProviderKey(id);
+      setProviders(updated);
+      setTestResults(prev => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      showToast(`Cleared stored key for ${id}`, 'info');
+    } catch (err: any) {
+      showToast(err.message || 'Failed to clear key', 'error');
+    }
+  };
+
+  const handleTestConnection = async (id: ProviderId) => {
+    try {
+      setTestingId(id);
+      const result = await ApiService.testProviderConnection(id);
+      setTestResults(prev => ({ ...prev, [id]: { ok: result.ok, message: result.message } }));
+      showToast(result.message, result.ok ? 'success' : 'error');
+    } catch (err: any) {
+      showToast(err.message || 'Connection test failed', 'error');
+    } finally {
+      setTestingId(null);
+    }
   };
 
   return (
     <div className="flex-1 overflow-y-auto bg-studio-950 light:bg-slate-100 p-6 space-y-6 max-w-4xl">
-      <div className="border-b border-white/10 pb-4">
+      <div className="border-b border-white/10 light:border-slate-200 pb-4">
         <h1 className="text-xl font-bold text-white light:text-slate-900 flex items-center gap-2">
           <Settings className="w-5 h-5 text-brand-violet" />
-          <span>Studio Settings & AI Providers</span>
+          <span>Studio Settings & Live AI Providers</span>
         </h1>
         <p className="text-xs text-slate-400 light:text-slate-600 mt-1">
-          Configure external generative AI keys, studio theme preferences and hardware acceleration.
+          Configure server-side AI provider credentials, test live connectivity, and customize studio theme preferences.
         </p>
       </div>
 
@@ -57,7 +156,7 @@ export const SettingsView: React.FC = () => {
       <div className="p-5 rounded-2xl bg-studio-900 light:bg-white border border-white/10 light:border-slate-200 shadow-md space-y-4">
         <div className="flex items-center gap-2 text-xs font-bold text-white light:text-slate-900">
           <Sliders className="w-4 h-4 text-brand-cyan" />
-          <span>Theme & Appearance (System Default, Dark, Light)</span>
+          <span>Theme & Appearance (Dark, Light, System Default)</span>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
@@ -66,7 +165,7 @@ export const SettingsView: React.FC = () => {
             className={`p-3 rounded-xl border flex items-center gap-3 transition-all ${
               theme === 'dark'
                 ? 'bg-studio-800 border-brand-violet text-white ring-1 ring-brand-violet/40'
-                : 'bg-studio-850 light:bg-slate-50 border-white/5 text-slate-400 hover:text-white'
+                : 'bg-studio-850 light:bg-slate-50 border-white/5 light:border-slate-200 text-slate-400 hover:text-white light:hover:text-slate-900'
             }`}
           >
             <Moon className="w-4 h-4 text-brand-violet" />
@@ -80,8 +179,8 @@ export const SettingsView: React.FC = () => {
             onClick={() => setTheme('light')}
             className={`p-3 rounded-xl border flex items-center gap-3 transition-all ${
               theme === 'light'
-                ? 'bg-studio-800 border-brand-violet text-white ring-1 ring-brand-violet/40'
-                : 'bg-studio-850 light:bg-slate-50 border-white/5 text-slate-400 hover:text-white'
+                ? 'bg-brand-600/15 border-brand-violet text-brand-700 ring-1 ring-brand-violet/40'
+                : 'bg-studio-850 light:bg-slate-50 border-white/5 light:border-slate-200 text-slate-400 hover:text-white light:hover:text-slate-900'
             }`}
           >
             <Sun className="w-4 h-4 text-amber-400" />
@@ -95,8 +194,8 @@ export const SettingsView: React.FC = () => {
             onClick={() => setTheme('system')}
             className={`p-3 rounded-xl border flex items-center gap-3 transition-all ${
               theme === 'system'
-                ? 'bg-studio-800 border-brand-cyan text-white ring-1 ring-brand-cyan/40'
-                : 'bg-studio-850 light:bg-slate-50 border-white/5 text-slate-400 hover:text-white'
+                ? 'bg-studio-800 light:bg-brand-50 border-brand-cyan text-white light:text-brand-700 ring-1 ring-brand-cyan/40'
+                : 'bg-studio-850 light:bg-slate-50 border-white/5 light:border-slate-200 text-slate-400 hover:text-white light:hover:text-slate-900'
             }`}
           >
             <Monitor className="w-4 h-4 text-brand-cyan" />
@@ -108,66 +207,126 @@ export const SettingsView: React.FC = () => {
         </div>
       </div>
 
-      {/* Modular AI Providers Integration (Section 16) */}
+      {/* Secure Server-Side AI Provider Adapter Credentials */}
       <div className="p-5 rounded-2xl bg-studio-900 light:bg-white border border-white/10 light:border-slate-200 shadow-md space-y-4">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-bold text-white light:text-slate-900">
             <Key className="w-4 h-4 text-brand-violet" />
             <span>AI Provider Adapter Credentials</span>
           </div>
-          <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-mono">
-            Encrypted Client-Side
+          <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-mono flex items-center gap-1 w-fit">
+            <ShieldCheck className="w-3 h-3" />
+            <span>Server-Side Only (Never Exposed to Frontend)</span>
           </span>
         </div>
 
-        <p className="text-[11px] text-slate-400 leading-relaxed">
-          CinePulse features interchangeable AI adapters. Optional keys for external video, script, and voice engines can be added below. Without keys, the studio seamlessly uses our high-definition CinePulse Neural Synthesizer.
+        <p className="text-[11px] text-slate-400 light:text-slate-600 leading-relaxed">
+          API keys are stored securely on the backend (<code className="font-mono">.env</code> or <code className="font-mono">server/data/providers.json</code>) and are never sent back to browser code.
         </p>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-          <div className="space-y-1.5">
-            <label className="text-slate-300 light:text-slate-700 font-semibold">Runway Gen-3 API Key</label>
-            <input
-              type="password"
-              placeholder="runway_live_..."
-              value={runwayKey}
-              onChange={e => setRunwayKey(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg bg-studio-850 light:bg-slate-50 border border-white/10 text-white light:text-slate-900 font-mono"
-            />
-          </div>
+        <div className="space-y-3 text-xs">
+          {providers.map(provider => {
+            const testResult = testResults[provider.id];
+            const isTesting = testingId === provider.id;
 
-          <div className="space-y-1.5">
-            <label className="text-slate-300 light:text-slate-700 font-semibold">Luma Dream Machine API Key</label>
-            <input
-              type="password"
-              placeholder="luma_api_..."
-              value={lumaKey}
-              onChange={e => setLumaKey(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg bg-studio-850 light:bg-slate-50 border border-white/10 text-white light:text-slate-900 font-mono"
-            />
-          </div>
+            return (
+              <div
+                key={provider.id}
+                className="p-4 rounded-xl bg-studio-850 light:bg-slate-50 border border-white/10 light:border-slate-200 space-y-2.5"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-slate-100 light:text-slate-900">
+                        {provider.name}
+                      </span>
+                      {provider.configured ? (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 flex items-center gap-1">
+                          <CheckCircle2 className="w-3 h-3" />
+                          <span>
+                            Configured ({provider.source === 'env' ? '.env' : 'Server'} • {provider.maskedKey})
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-500/10 text-amber-400 border border-amber-500/25">
+                          Not Configured
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 mt-1 text-[10px] text-slate-500">
+                      <span>Capabilities: {provider.capabilities.join(', ')}</span>
+                      <span>•</span>
+                      <a
+                        href={provider.docsUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-brand-400 hover:underline inline-flex items-center gap-0.5"
+                      >
+                        <span>API Keys</span>
+                        <ExternalLink className="w-2.5 h-2.5" />
+                      </a>
+                    </div>
+                  </div>
 
-          <div className="space-y-1.5">
-            <label className="text-slate-300 light:text-slate-700 font-semibold">OpenAI API Key (Sora / Script Engine)</label>
-            <input
-              type="password"
-              placeholder="sk-proj-..."
-              value={openaiKey}
-              onChange={e => setOpenaiKey(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg bg-studio-850 light:bg-slate-50 border border-white/10 text-white light:text-slate-900 font-mono"
-            />
-          </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      onClick={() => handleTestConnection(provider.id)}
+                      disabled={isTesting || !provider.configured}
+                      className="px-2.5 py-1.5 rounded-lg bg-studio-800 light:bg-white border border-white/10 light:border-slate-300 hover:border-brand-cyan text-[11px] font-semibold text-slate-200 light:text-slate-800 disabled:opacity-40 flex items-center gap-1 transition-colors"
+                    >
+                      {isTesting ? (
+                        <RefreshCw className="w-3 h-3 animate-spin text-brand-cyan" />
+                      ) : (
+                        <Plug className="w-3 h-3 text-brand-cyan" />
+                      )}
+                      <span>Test</span>
+                    </button>
 
-          <div className="space-y-1.5">
-            <label className="text-slate-300 light:text-slate-700 font-semibold">ElevenLabs Voice API Key</label>
-            <input
-              type="password"
-              placeholder="xi-api-key-..."
-              value={elevenlabsKey}
-              onChange={e => setElevenlabsKey(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg bg-studio-850 light:bg-slate-50 border border-white/10 text-white light:text-slate-900 font-mono"
-            />
-          </div>
+                    {provider.source === 'settings' && (
+                      <button
+                        onClick={() => handleClearKey(provider.id)}
+                        title="Remove saved key"
+                        className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 transition-colors"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <input
+                  type="password"
+                  placeholder={
+                    provider.configured
+                      ? `Stored securely (${provider.maskedKey}) — paste new key to replace`
+                      : `Enter ${provider.id.toUpperCase()} API key...`
+                  }
+                  value={keyInputs[provider.id] || ''}
+                  onChange={e =>
+                    setKeyInputs(prev => ({ ...prev, [provider.id]: e.target.value }))
+                  }
+                  className="w-full px-3 py-2 rounded-lg bg-studio-900 light:bg-white border border-white/10 light:border-slate-300 text-white light:text-slate-900 font-mono text-xs focus:outline-none focus:border-brand-500"
+                />
+
+                {testResult && (
+                  <div
+                    className={`p-2 rounded-lg text-[11px] flex items-center gap-1.5 ${
+                      testResult.ok
+                        ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                        : 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
+                    }`}
+                  >
+                    {testResult.ok ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>{testResult.message}</span>
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       </div>
 
@@ -175,10 +334,11 @@ export const SettingsView: React.FC = () => {
       <div className="flex justify-end">
         <button
           onClick={handleSaveSettings}
-          className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-gradient-to-r from-brand-600 via-brand-violet to-brand-cyan text-white font-bold text-xs shadow-lg shadow-brand-500/25 active:scale-95 transition-all"
+          disabled={saving}
+          className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-gradient-to-r from-brand-600 via-brand-violet to-brand-cyan text-white font-bold text-xs shadow-lg shadow-brand-500/25 active:scale-95 transition-all disabled:opacity-50"
         >
-          <Save className="w-4 h-4" />
-          <span>Save Studio Settings</span>
+          {saving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+          <span>{saving ? 'Saving...' : 'Save Studio Settings'}</span>
         </button>
       </div>
     </div>

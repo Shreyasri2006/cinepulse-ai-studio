@@ -7,11 +7,12 @@ import multer from 'multer';
 import { fileURLToPath } from 'url';
 import { Database, UPLOADS_DIR, EXPORTS_DIR } from './db.js';
 import { VIDEO_STYLES, VOICE_PROFILES, STOCK_AUDIO_TRACKS, SFX_LIBRARY } from './constants.js';
-import { AIVideoAdapter } from './adapters/aiVideoAdapter.js';
+import { AIVideoAdapter, ProviderNotConfiguredError } from './adapters/aiVideoAdapter.js';
 import { AIScriptAdapter } from './adapters/aiScriptAdapter.js';
 import { AIVoiceAdapter } from './adapters/aiVoiceAdapter.js';
 import { AISubtitleAdapter } from './adapters/aiSubtitleAdapter.js';
 import { FFmpegExporter } from './services/ffmpegExporter.js';
+import { ProviderConfig, ProviderId } from './services/providerConfig.js';
 import { MediaAsset } from './types.js';
 
 dotenv.config();
@@ -253,12 +254,43 @@ app.get('/api/media/files/:filename', (req, res) => {
   res.sendFile(resolvedPath);
 });
 
+// Secure Server-Side AI Provider Configuration (keys never returned in plain text)
+app.get('/api/providers/status', (_req, res) => {
+  res.json({ providers: ProviderConfig.getStatusList() });
+});
+
+app.post('/api/providers/config', (req, res) => {
+  const { keys } = req.body;
+  if (!keys || typeof keys !== 'object') {
+    return res.status(400).json({ error: 'Invalid keys payload' });
+  }
+  const providers = ProviderConfig.setKeys(keys);
+  res.json({ providers, message: 'Provider credentials stored securely on server.' });
+});
+
+app.delete('/api/providers/config/:providerId', (req, res) => {
+  const providers = ProviderConfig.clearKey(req.params.providerId as ProviderId);
+  res.json({ providers, message: 'Provider key cleared.' });
+});
+
+app.post('/api/providers/:providerId/test', async (req, res) => {
+  const result = await ProviderConfig.testConnection(req.params.providerId as ProviderId);
+  res.status(result.ok ? 200 : result.status).json(result);
+});
+
 // AI Video Generation
 app.post('/api/ai/generate-video', async (req, res) => {
   try {
     const job = await AIVideoAdapter.generateVideo(req.body);
     res.status(202).json({ job });
   } catch (err: any) {
+    if (err instanceof ProviderNotConfiguredError) {
+      return res.status(428).json({
+        code: err.code,
+        provider: err.provider,
+        error: err.message
+      });
+    }
     res.status(500).json({ error: err.message || 'Failed to start video generation' });
   }
 });
@@ -271,11 +303,16 @@ app.get('/api/ai/jobs/:id', (req, res) => {
   res.json({ job });
 });
 
+app.post('/api/ai/jobs/:id/cancel', (req, res) => {
+  const cancelled = AIVideoAdapter.cancelJob(req.params.id);
+  res.json({ cancelled });
+});
+
 // AI Script & Storyboard Engine
 app.post('/api/ai/script-to-scenes', async (req, res) => {
   try {
-    const scenes = await AIScriptAdapter.breakdownScriptToScenes(req.body);
-    res.json({ scenes });
+    const result = await AIScriptAdapter.breakdownScriptToScenes(req.body);
+    res.json(result);
   } catch (err: any) {
     res.status(500).json({ error: err.message || 'Script breakdown failed' });
   }
@@ -284,8 +321,8 @@ app.post('/api/ai/script-to-scenes', async (req, res) => {
 // AI Creative Assistant
 app.post('/api/ai/assistant', async (req, res) => {
   try {
-    const reply = await AIScriptAdapter.answerCreativeAssistant(req.body);
-    res.json({ reply });
+    const result = await AIScriptAdapter.answerCreativeAssistant(req.body);
+    res.json(result);
   } catch (err: any) {
     res.status(500).json({ error: err.message || 'Creative assistant error' });
   }
@@ -297,11 +334,38 @@ app.post('/api/ai/tts', async (req, res) => {
     const result = await AIVoiceAdapter.synthesizeSpeech(req.body);
     res.json({ result });
   } catch (err: any) {
+    if (err instanceof ProviderNotConfiguredError) {
+      return res.status(428).json({
+        code: err.code,
+        provider: err.provider,
+        error: err.message
+      });
+    }
     res.status(500).json({ error: err.message || 'Speech synthesis failed' });
   }
 });
 
-// AI Subtitles
+// AI Subtitles (Text & Whisper Transcription)
+app.post('/api/ai/transcribe', async (req, res) => {
+  try {
+    const { mediaId, language } = req.body;
+    if (!mediaId) {
+      return res.status(400).json({ error: 'mediaId is required for speech-to-text transcription.' });
+    }
+    const result = await AISubtitleAdapter.transcribeMediaWithWhisper(mediaId, language);
+    res.json(result);
+  } catch (err: any) {
+    if (err instanceof ProviderNotConfiguredError) {
+      return res.status(428).json({
+        code: err.code,
+        provider: err.provider,
+        error: err.message
+      });
+    }
+    res.status(500).json({ error: err.message || 'Transcription failed' });
+  }
+});
+
 app.post('/api/ai/subtitles', (req, res) => {
   try {
     const { text, duration, format } = req.body;

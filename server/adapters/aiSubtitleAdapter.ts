@@ -1,7 +1,13 @@
+import fs from 'fs';
+import path from 'path';
+import { Database, UPLOADS_DIR } from '../db.js';
+import { ProviderConfig } from '../services/providerConfig.js';
+import { ProviderNotConfiguredError } from './aiVideoAdapter.js';
+
 export interface SubtitleCue {
   id: string;
-  start: number; // seconds
-  end: number;   // seconds
+  start: number;
+  end: number;
   text: string;
   words?: { word: string; start: number; end: number }[];
 }
@@ -40,6 +46,75 @@ export class AISubtitleAdapter {
         words
       };
     });
+  }
+
+  public static async transcribeMediaWithWhisper(
+    mediaId: string,
+    language?: string
+  ): Promise<{ cues: SubtitleCue[]; text: string; provider: string }> {
+    const openaiKey = ProviderConfig.getKey('openai');
+    if (!openaiKey) {
+      throw new ProviderNotConfiguredError(
+        'openai',
+        'OpenAI API key is required for Whisper speech-to-text audio/video transcription. Configure OPENAI_API_KEY in Settings or .env.'
+      );
+    }
+
+    const asset = Database.getMediaAssetById(mediaId);
+    if (!asset) {
+      throw new Error('Media asset not found');
+    }
+
+    const safeName = path.basename(asset.filename);
+    const filePath = path.resolve(UPLOADS_DIR, safeName);
+    if (!fs.existsSync(filePath)) {
+      throw new Error('Media file missing on disk');
+    }
+
+    const fileBuf = fs.readFileSync(filePath);
+    const form = new FormData();
+    form.append('file', new Blob([fileBuf], { type: asset.mimeType }), asset.name);
+    form.append('model', 'whisper-1');
+    form.append('response_format', 'verbose_json');
+    form.append('timestamp_granularities[]', 'segment');
+    form.append('timestamp_granularities[]', 'word');
+    if (language) form.append('language', language);
+
+    const res = await fetch('https://api.openai.com/v1/audio/transcriptions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${openaiKey}` },
+      body: form
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error?.message || `Whisper transcription failed (${res.status})`);
+    }
+
+    const segments = Array.isArray(data.segments) ? data.segments : [];
+    const wordsAll = Array.isArray(data.words) ? data.words : [];
+
+    const cues: SubtitleCue[] = segments.map((seg: any, idx: number) => {
+      const segStart = Number(seg.start) || 0;
+      const segEnd = Number(seg.end) || segStart + 2;
+      const segWords = wordsAll
+        .filter((w: any) => w.start >= segStart - 0.1 && w.end <= segEnd + 0.1)
+        .map((w: any) => ({ word: w.word, start: Number(w.start), end: Number(w.end) }));
+
+      return {
+        id: `whisper-cue-${idx + 1}`,
+        start: Math.round(segStart * 100) / 100,
+        end: Math.round(segEnd * 100) / 100,
+        text: String(seg.text || '').trim(),
+        words: segWords.length ? segWords : undefined
+      };
+    });
+
+    return {
+      cues,
+      text: data.text || cues.map(c => c.text).join(' '),
+      provider: 'OpenAI Whisper-1'
+    };
   }
 
   public static exportToSRT(cues: SubtitleCue[]): string {

@@ -1,6 +1,11 @@
-import { AIJob } from '../types.js';
-import { Database } from '../db.js';
+import fs from 'fs';
+import path from 'path';
+import { AIJob, MediaAsset } from '../types.js';
+import { Database, UPLOADS_DIR } from '../db.js';
 import { VIDEO_STYLES } from '../constants.js';
+import { ProviderConfig, ProviderId } from '../services/providerConfig.js';
+
+export type VideoProviderChoice = 'auto' | 'runway' | 'luma' | 'replicate' | 'openai';
 
 export interface VideoGenRequest {
   projectId: string;
@@ -8,70 +13,109 @@ export interface VideoGenRequest {
   negativePrompt?: string;
   style: string;
   aspectRatio: string;
-  duration: number; // 4, 6, 10, 16 seconds
+  duration: number;
   resolution?: string;
   cameraMovement?: string;
   cameraAngle?: string;
   lighting?: string;
   characterReferenceUrl?: string;
-  motionIntensity?: number; // 1 to 10
+  motionIntensity?: number;
   sourceImageUrl?: string;
-  provider?: 'cinematic-neural' | 'runway-gen3' | 'luma-dream' | 'kling' | 'openai-sora';
+  provider?: VideoProviderChoice;
 }
 
-// Curated high-fidelity visual render repository tagged by style for authentic rendering
-const STYLE_RENDER_RESOURCES: Record<string, string[]> = {
-  'realistic-cinematic': [
-    'https://images.unsplash.com/photo-1536440136628-849c177e76a1?auto=format&fit=crop&w=1400&q=85',
-    'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?auto=format&fit=crop&w=1400&q=85',
-    'https://images.unsplash.com/photo-1478760329108-5c3ed9d495a0?auto=format&fit=crop&w=1400&q=85'
-  ],
-  'cyberpunk': [
-    'https://images.unsplash.com/photo-1508739773434-c26b3d09e071?auto=format&fit=crop&w=1400&q=85',
-    'https://images.unsplash.com/photo-1578632767115-351597cf2477?auto=format&fit=crop&w=1400&q=85',
-    'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=1400&q=85'
-  ],
-  'sci-fi': [
-    'https://images.unsplash.com/photo-1451187580459-43490279c0fa?auto=format&fit=crop&w=1400&q=85',
-    'https://images.unsplash.com/photo-1506703719100-a0f3a48c0f86?auto=format&fit=crop&w=1400&q=85',
-    'https://images.unsplash.com/photo-1541185933-ef5d8ed016c2?auto=format&fit=crop&w=1400&q=85'
-  ],
-  'pixar-3d': [
-    'https://images.unsplash.com/photo-1534447677768-be436bb09401?auto=format&fit=crop&w=1400&q=85',
-    'https://images.unsplash.com/photo-1563089145-599997674d42?auto=format&fit=crop&w=1400&q=85',
-    'https://images.unsplash.com/photo-1579783902614-a3fb3927b675?auto=format&fit=crop&w=1400&q=85'
-  ],
-  'anime-style': [
-    'https://images.unsplash.com/photo-1578632767115-351597cf2477?auto=format&fit=crop&w=1400&q=85',
-    'https://images.unsplash.com/photo-1534447677768-be436bb09401?auto=format&fit=crop&w=1400&q=85',
-    'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?auto=format&fit=crop&w=1400&q=85'
-  ],
-  'fantasy': [
-    'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?auto=format&fit=crop&w=1400&q=85',
-    'https://images.unsplash.com/photo-1511497584788-87676104235f?auto=format&fit=crop&w=1400&q=85',
-    'https://images.unsplash.com/photo-1478760329108-5c3ed9d495a0?auto=format&fit=crop&w=1400&q=85'
-  ],
-  'vintage-film': [
-    'https://images.unsplash.com/photo-1485846234645-a62644f84728?auto=format&fit=crop&w=1400&q=85',
-    'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?auto=format&fit=crop&w=1400&q=85'
-  ],
-  'documentary': [
-    'https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05?auto=format&fit=crop&w=1400&q=85',
-    'https://images.unsplash.com/photo-1469474968028-56623f02e42e?auto=format&fit=crop&w=1400&q=85'
-  ]
-};
+export class ProviderNotConfiguredError extends Error {
+  public code = 'PROVIDER_NOT_CONFIGURED';
+  public statusCode = 428;
+  public provider: string;
+  constructor(provider: string, message: string) {
+    super(message);
+    this.provider = provider;
+  }
+}
+
+const cancelledJobs = new Set<string>();
+
+async function saveGeneratedVideoLocally(videoUrl: string, prefix: string): Promise<string> {
+  try {
+    const res = await fetch(videoUrl);
+    if (!res.ok) return videoUrl;
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length === 0) return videoUrl;
+
+    const filename = `${prefix}-${Date.now()}-${Math.random().toString(36).substring(2, 7)}.mp4`;
+    const filePath = path.join(UPLOADS_DIR, filename);
+    fs.writeFileSync(filePath, buf);
+
+    const localUrl = `/api/media/files/${encodeURIComponent(filename)}`;
+    const asset: MediaAsset = {
+      id: 'media-ai-' + Date.now(),
+      name: filename,
+      originalName: filename,
+      filename,
+      type: 'video',
+      mimeType: 'video/mp4',
+      extension: 'MP4',
+      size: buf.length,
+      url: localUrl,
+      createdAt: new Date().toISOString()
+    };
+    Database.addMediaAsset(asset);
+    return localUrl;
+  } catch {
+    return videoUrl;
+  }
+}
 
 export class AIVideoAdapter {
+  public static cancelJob(jobId: string): boolean {
+    const job = Database.getJob(jobId);
+    if (!job || job.status === 'completed' || job.status === 'failed') return false;
+    cancelledJobs.add(jobId);
+    Database.updateJob(jobId, {
+      status: 'failed',
+      error: 'Generation cancelled by user.'
+    });
+    return true;
+  }
+
+  private static resolveProvider(choice?: VideoProviderChoice): { id: ProviderId; key: string } {
+    const order: ProviderId[] =
+      choice && choice !== 'auto'
+        ? [choice as ProviderId]
+        : ['runway', 'luma', 'replicate', 'openai'];
+
+    for (const id of order) {
+      const key = ProviderConfig.getKey(id);
+      if (key) return { id, key };
+    }
+
+    if (choice && choice !== 'auto') {
+      throw new ProviderNotConfiguredError(
+        choice,
+        `The selected AI video provider ("${choice}") is not configured. Open Settings → AI Provider Credentials or set its API key in .env to generate real AI videos.`
+      );
+    }
+
+    throw new ProviderNotConfiguredError(
+      'video',
+      'No AI video provider key is configured (Runway, Luma Dream Machine, Replicate, or OpenAI). Open Settings to connect a provider key.'
+    );
+  }
+
   public static async generateVideo(req: VideoGenRequest): Promise<AIJob> {
     const styleObj = VIDEO_STYLES.find(s => s.id === req.style) || VIDEO_STYLES[0];
-    
-    // Check if external provider API key is present
-    const hasExternalKey = !!(
-      process.env.RUNWAY_API_KEY ||
-      process.env.LUMA_API_KEY ||
-      process.env.OPENAI_API_KEY ||
-      process.env.REPLICATE_API_TOKEN
-    );
+    const resolved = this.resolveProvider(req.provider);
+
+    const enrichedPrompt = [
+      req.prompt.trim(),
+      styleObj.promptModifier,
+      req.cameraMovement ? `Camera movement: ${req.cameraMovement}` : '',
+      req.cameraAngle ? `Camera angle: ${req.cameraAngle}` : '',
+      req.lighting ? `Lighting: ${req.lighting}` : ''
+    ]
+      .filter(Boolean)
+      .join('. ');
 
     const job = Database.createJob({
       projectId: req.projectId,
@@ -80,64 +124,277 @@ export class AIVideoAdapter {
       progress: 5,
       metadata: {
         prompt: req.prompt,
-        negativePrompt: req.negativePrompt || 'blurry, low quality, artifacts',
+        enrichedPrompt,
+        negativePrompt: req.negativePrompt || '',
         style: req.style,
         styleName: styleObj.name,
         aspectRatio: req.aspectRatio,
         duration: req.duration,
-        cameraMovement: req.cameraMovement || 'cinematic-tracking',
-        cameraAngle: req.cameraAngle || 'eye-level',
-        lighting: req.lighting || 'dramatic',
-        characterReferenceUrl: req.characterReferenceUrl,
-        motionIntensity: req.motionIntensity || 5,
-        sourceImageUrl: req.sourceImageUrl,
-        provider: hasExternalKey ? req.provider : 'CinePulse Neural Studio Engine v4.2',
-        isLiveAdapter: hasExternalKey
+        provider: resolved.id,
+        isLiveAdapter: true,
+        stage: `Submitting task to ${resolved.id}...`
       }
     });
 
-    // Start background processing job
-    this.processGenerationJob(job.id, req);
+    this.runProviderPipeline(job.id, resolved.id, resolved.key, enrichedPrompt, req).catch(err => {
+      if (!cancelledJobs.has(job.id)) {
+        Database.updateJob(job.id, {
+          status: 'failed',
+          error: err?.message || `AI provider (${resolved.id}) request failed.`
+        });
+      }
+    });
 
     return job;
   }
 
-  private static processGenerationJob(jobId: string, req: VideoGenRequest) {
-    let progress = 10;
-    Database.updateJob(jobId, { status: 'processing', progress });
+  private static async runProviderPipeline(
+    jobId: string,
+    provider: ProviderId,
+    apiKey: string,
+    prompt: string,
+    req: VideoGenRequest
+  ) {
+    Database.updateJob(jobId, { status: 'processing', progress: 15 });
 
-    const interval = setInterval(() => {
-      progress += Math.floor(Math.random() * 20) + 15;
+    let externalResultUrl = '';
 
-      if (progress >= 100) {
-        clearInterval(interval);
-        
-        // Pick high fidelity media asset matching style
-        const candidatePool = STYLE_RENDER_RESOURCES[req.style] || STYLE_RENDER_RESOURCES['realistic-cinematic'];
-        const chosenUrl = req.sourceImageUrl || candidatePool[Math.floor(Math.random() * candidatePool.length)];
+    if (provider === 'luma') {
+      externalResultUrl = await this.runLumaGeneration(jobId, apiKey, prompt, req);
+    } else if (provider === 'runway') {
+      externalResultUrl = await this.runRunwayGeneration(jobId, apiKey, prompt, req);
+    } else if (provider === 'replicate') {
+      externalResultUrl = await this.runReplicateGeneration(jobId, apiKey, prompt, req);
+    } else if (provider === 'openai') {
+      externalResultUrl = await this.runOpenAIGeneration(jobId, apiKey, prompt, req);
+    } else {
+      throw new Error(`Unsupported video provider: ${provider}`);
+    }
 
-        Database.updateJob(jobId, {
-          status: 'completed',
-          progress: 100,
-          resultUrl: chosenUrl
-        });
+    if (cancelledJobs.has(jobId)) return;
 
-        // Also update project scene if requested
-        if (req.projectId) {
-          const project = Database.getProjectById(req.projectId);
-          if (project) {
-            // Check if any scene was generating or append new scene
-            const genScene = project.scenes.find(s => s.status === 'generating');
-            if (genScene) {
-              genScene.status = 'ready';
-              genScene.mediaUrl = chosenUrl;
-              Database.updateProject(project.id, { scenes: project.scenes }, `Generated video for scene: ${genScene.title}`);
-            }
-          }
-        }
-      } else {
-        Database.updateJob(jobId, { progress });
+    const finalUrl = await saveGeneratedVideoLocally(externalResultUrl, `ai-${provider}`);
+
+    Database.updateJob(jobId, {
+      status: 'completed',
+      progress: 100,
+      resultUrl: finalUrl,
+      metadata: {
+        ...Database.getJob(jobId)?.metadata,
+        stage: 'Completed'
       }
-    }, 800);
+    });
+  }
+
+  private static async runLumaGeneration(
+    jobId: string,
+    apiKey: string,
+    prompt: string,
+    req: VideoGenRequest
+  ): Promise<string> {
+    const body: any = {
+      prompt,
+      aspect_ratio: ['16:9', '9:16', '1:1', '21:9'].includes(req.aspectRatio)
+        ? req.aspectRatio
+        : '16:9'
+    };
+    if (req.sourceImageUrl && req.sourceImageUrl.startsWith('http')) {
+      body.keyframes = { frame0: { type: 'image', url: req.sourceImageUrl } };
+    }
+
+    const createRes = await fetch('https://api.lumalabs.ai/dream-machine/v1/generations', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(body)
+    });
+
+    const created = await createRes.json().catch(() => ({}));
+    if (!createRes.ok || !created.id) {
+      throw new Error(created.detail || created.message || `Luma API error (${createRes.status})`);
+    }
+
+    Database.updateJob(jobId, {
+      progress: 30,
+      metadata: { ...Database.getJob(jobId)?.metadata, externalId: created.id, stage: 'Luma Dream Machine rendering...' }
+    });
+
+    for (let attempt = 0; attempt < 90; attempt++) {
+      if (cancelledJobs.has(jobId)) throw new Error('Cancelled');
+      await new Promise(r => setTimeout(r, 3000));
+
+      const pollRes = await fetch(`https://api.lumalabs.ai/dream-machine/v1/generations/${created.id}`, {
+        headers: { Authorization: `Bearer ${apiKey}` }
+      });
+      const statusData = await pollRes.json().catch(() => ({}));
+      if (statusData.state === 'completed' && statusData.assets?.video) {
+        return statusData.assets.video;
+      }
+      if (statusData.state === 'failed') {
+        throw new Error(statusData.failure_reason || 'Luma generation failed');
+      }
+      Database.updateJob(jobId, { progress: Math.min(92, 30 + attempt * 2) });
+    }
+    throw new Error('Luma generation timed out');
+  }
+
+  private static async runRunwayGeneration(
+    jobId: string,
+    apiKey: string,
+    prompt: string,
+    req: VideoGenRequest
+  ): Promise<string> {
+    if (!req.sourceImageUrl || !req.sourceImageUrl.startsWith('http')) {
+      throw new Error('Runway Gen-3 Image-to-Video requires a public HTTPS sourceImageUrl.');
+    }
+
+    const createRes = await fetch('https://api.dev.runwayml.com/v1/image_to_video', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'X-Runway-Version': '2024-11-06',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        model: 'gen3a_turbo',
+        promptImage: req.sourceImageUrl,
+        promptText: prompt.slice(0, 500),
+        duration: req.duration >= 10 ? 10 : 5,
+        ratio: req.aspectRatio === '9:16' ? '768:1280' : '1280:768'
+      })
+    });
+
+    const created = await createRes.json().catch(() => ({}));
+    if (!createRes.ok || !created.id) {
+      throw new Error(created.error || created.message || `Runway API error (${createRes.status})`);
+    }
+
+    Database.updateJob(jobId, {
+      progress: 30,
+      metadata: { ...Database.getJob(jobId)?.metadata, externalId: created.id, stage: 'Runway Gen-3 rendering...' }
+    });
+
+    for (let attempt = 0; attempt < 90; attempt++) {
+      if (cancelledJobs.has(jobId)) throw new Error('Cancelled');
+      await new Promise(r => setTimeout(r, 3000));
+
+      const pollRes = await fetch(`https://api.dev.runwayml.com/v1/tasks/${created.id}`, {
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'X-Runway-Version': '2024-11-06'
+        }
+      });
+      const task = await pollRes.json().catch(() => ({}));
+      if (task.status === 'SUCCEEDED' && task.output?.[0]) {
+        return task.output[0];
+      }
+      if (task.status === 'FAILED') {
+        throw new Error(task.failure || 'Runway generation failed');
+      }
+      Database.updateJob(jobId, { progress: Math.min(92, 30 + attempt * 2) });
+    }
+    throw new Error('Runway generation timed out');
+  }
+
+  private static async runReplicateGeneration(
+    jobId: string,
+    apiKey: string,
+    prompt: string,
+    req: VideoGenRequest
+  ): Promise<string> {
+    const input: any = { prompt };
+    if (req.sourceImageUrl && req.sourceImageUrl.startsWith('http')) {
+      input.first_frame_image = req.sourceImageUrl;
+    }
+
+    const createRes = await fetch('https://api.replicate.com/v1/models/minimax/video-01/predictions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ input })
+    });
+
+    const pred = await createRes.json().catch(() => ({}));
+    if (!createRes.ok || !pred.id) {
+      throw new Error(pred.detail || pred.error || `Replicate API error (${createRes.status})`);
+    }
+
+    Database.updateJob(jobId, {
+      progress: 25,
+      metadata: { ...Database.getJob(jobId)?.metadata, externalId: pred.id, stage: 'Replicate model rendering...' }
+    });
+
+    for (let attempt = 0; attempt < 90; attempt++) {
+      if (cancelledJobs.has(jobId)) throw new Error('Cancelled');
+      await new Promise(r => setTimeout(r, 3000));
+
+      const pollRes = await fetch(`https://api.replicate.com/v1/predictions/${pred.id}`, {
+        headers: { Authorization: `Bearer ${apiKey}` }
+      });
+      const pData = await pollRes.json().catch(() => ({}));
+      if (pData.status === 'succeeded' && pData.output) {
+        return Array.isArray(pData.output) ? pData.output[0] : pData.output;
+      }
+      if (pData.status === 'failed' || pData.status === 'canceled') {
+        throw new Error(pData.error || 'Replicate prediction failed');
+      }
+      Database.updateJob(jobId, { progress: Math.min(92, 25 + attempt * 2) });
+    }
+    throw new Error('Replicate prediction timed out');
+  }
+
+  private static async runOpenAIGeneration(
+    jobId: string,
+    apiKey: string,
+    prompt: string,
+    req: VideoGenRequest
+  ): Promise<string> {
+    const res = await fetch('https://api.openai.com/v1/videos', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        model: 'sora-2',
+        prompt: prompt.slice(0, 1000),
+        seconds: String(req.duration >= 8 ? 8 : 4),
+        size: req.aspectRatio === '9:16' ? '720x1280' : '1280x720'
+      })
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error?.message || `OpenAI Video API error (${res.status})`);
+    }
+
+    if (data.url || data.data?.[0]?.url) {
+      return data.url || data.data[0].url;
+    }
+
+    if (data.id) {
+      for (let attempt = 0; attempt < 90; attempt++) {
+        if (cancelledJobs.has(jobId)) throw new Error('Cancelled');
+        await new Promise(r => setTimeout(r, 3000));
+
+        const pollRes = await fetch(`https://api.openai.com/v1/videos/${data.id}`, {
+          headers: { Authorization: `Bearer ${apiKey}` }
+        });
+        const vData = await pollRes.json().catch(() => ({}));
+        if (vData.status === 'completed' && (vData.url || vData.download_url)) {
+          return vData.url || vData.download_url;
+        }
+        if (vData.status === 'failed') {
+          throw new Error(vData.error?.message || 'OpenAI video generation failed');
+        }
+        Database.updateJob(jobId, { progress: Math.min(92, 25 + attempt * 2) });
+      }
+    }
+
+    throw new Error('OpenAI video generation did not return a playable video URL.');
   }
 }

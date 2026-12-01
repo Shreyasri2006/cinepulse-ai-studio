@@ -342,6 +342,54 @@ async function runTests() {
     }
     console.log('✅ SRT subtitle export verified');
 
+    // 2g. Live AI Provider Config, Masking & Unconfigured Setup Verification
+    const statusRes = await fetch(`${BASE}/api/providers/status`);
+    const statusData = await statusRes.json();
+    if (!Array.isArray(statusData.providers) || statusData.providers.length !== 5) {
+      throw new Error('Expected 5 AI providers in /api/providers/status');
+    }
+    console.log('✅ GET /api/providers/status verified (5 modular adapters)');
+
+    // Save & mask a test key on server (never exposed raw)
+    const saveKeyRes = await fetch(`${BASE}/api/providers/config`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ keys: { replicate: 'r8_test_secret_token_9999' } })
+    });
+    const saveKeyJson = await saveKeyRes.json();
+    const repStatus = saveKeyJson.providers.find((p: any) => p.id === 'replicate');
+    if (!repStatus?.configured || repStatus.maskedKey !== 'r8_t••••9999' || JSON.stringify(saveKeyJson).includes('r8_test_secret_token_9999')) {
+      throw new Error('Provider secret masking verification failed!');
+    }
+    await fetch(`${BASE}/api/providers/config/replicate`, { method: 'DELETE' });
+    console.log('✅ Server-side API key storage, masking, and clearing verified');
+
+    // Unconfigured AI video generation must NOT pretend a video succeeded -> must return 428 PROVIDER_NOT_CONFIGURED
+    const unconfVidRes = await fetch(`${BASE}/api/ai/generate-video`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectId: 'p1', prompt: 'test', style: 'cyberpunk', aspectRatio: '16:9', duration: 5, provider: 'luma' })
+    });
+    if (unconfVidRes.status !== 428) {
+      throw new Error(`Expected 428 PROVIDER_NOT_CONFIGURED for unconfigured video provider, got ${unconfVidRes.status}`);
+    }
+    const unconfVidJson = await unconfVidRes.json();
+    if (unconfVidJson.code !== 'PROVIDER_NOT_CONFIGURED') {
+      throw new Error('Missing PROVIDER_NOT_CONFIGURED error code on video generation');
+    }
+    console.log('✅ Unconfigured video provider returns 428 PROVIDER_NOT_CONFIGURED (no fake generation)');
+
+    // Unconfigured TTS must return 428
+    const unconfTtsRes = await fetch(`${BASE}/api/ai/tts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Hello world', voiceId: 'voice-marcus-cinema', provider: 'elevenlabs' })
+    });
+    if (unconfTtsRes.status !== 428) {
+      throw new Error(`Expected 428 for unconfigured TTS, got ${unconfTtsRes.status}`);
+    }
+    console.log('✅ Unconfigured TTS provider returns 428 PROVIDER_NOT_CONFIGURED');
+
     // Cleanup uploaded test media
     for (const id of createdMediaIds) {
       await fetch(`${BASE}/api/media/${id}`, { method: 'DELETE' });
@@ -356,7 +404,7 @@ async function runTests() {
     }
   }
 
-  console.log('\n✅ All Option 2 & Option 3 (FFmpeg Export) tests passed 100%!');
+  console.log('\n✅ All Option 2, Option 3 (FFmpeg Export) & Option 4 (Live AI Providers) tests passed 100%!');
   process.exit(0);
 }
 

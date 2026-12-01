@@ -1,22 +1,21 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useStudio } from '../../context/StudioContext';
 import { ApiService } from '../../services/api';
 import {
   Subtitles,
   Sparkles,
   Download,
-  Upload,
   Type,
   Palette,
-  Layout,
-  Play,
-  CheckCircle2,
-  FileText,
-  Plus
+  Plus,
+  Mic,
+  AlertCircle,
+  Settings,
+  RefreshCw
 } from 'lucide-react';
 
 export const SubtitleGeneratorView: React.FC = () => {
-  const { activeProject, updateActiveProject, setCurrentView, showToast } = useStudio();
+  const { activeProject, mediaAssets, updateActiveProject, setCurrentView, showToast } = useStudio();
 
   const [inputText, setInputText] = useState(
     'In the high altitudes above the rain-slicked towers, synthetic light fractures into endless purple rain. Unit 7 activates its optical array, searching the alleys for the lost encrypted beacon. The pulse coordinates align. A new dawn begins beneath the synthetic sky.'
@@ -42,10 +41,45 @@ export const SubtitleGeneratorView: React.FC = () => {
   const [animation, setAnimation] = useState<'none' | 'karaoke' | 'pop' | 'typewriter'>('karaoke');
   const [outline, setOutline] = useState(true);
 
-  // Subtitle Cues
+  // Subtitle Cues & Whisper STT
   const [cues, setCues] = useState<any[]>([]);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
+  const [selectedMediaId, setSelectedMediaId] = useState<string>('');
+  const [hasOpenAI, setHasOpenAI] = useState(false);
+  const [sttError, setSttError] = useState<string | null>(null);
   const [activePreviewIndex, setActivePreviewIndex] = useState(0);
+
+  useEffect(() => {
+    ApiService.getProvidersStatus().then(list => {
+      const oai = list.find(p => p.id === 'openai');
+      setHasOpenAI(!!oai?.configured);
+    });
+  }, []);
+
+  const transcribableMedia = mediaAssets.filter(m => m.type === 'audio' || m.type === 'video');
+
+  const handleTranscribeMedia = async () => {
+    const targetId = selectedMediaId || transcribableMedia[0]?.id;
+    if (!targetId) {
+      showToast('Upload an audio or video file first in Media Library.', 'error');
+      return;
+    }
+
+    try {
+      setIsTranscribing(true);
+      setSttError(null);
+      const res = await ApiService.transcribeMedia(targetId);
+      setCues(res.cues || []);
+      if (res.text) setInputText(res.text);
+      showToast(`Transcribed ${res.cues?.length || 0} segments via ${res.provider}!`, 'success');
+    } catch (err: any) {
+      setSttError(err.message || 'Transcription failed');
+      showToast(err.message || 'Transcription failed', 'error');
+    } finally {
+      setIsTranscribing(false);
+    }
+  };
 
   const handleGenerateSubtitles = async () => {
     if (!inputText.trim()) {
@@ -184,6 +218,62 @@ export const SubtitleGeneratorView: React.FC = () => {
           <p className="text-xs text-slate-400 light:text-slate-600 mt-1">
             Convert dialog or audio into word-level synchronized animated captions with custom typography.
           </p>
+        </div>
+
+        {/* Whisper Speech-to-Text for Uploaded Audio/Video */}
+        <div className="p-4 rounded-xl bg-studio-900 light:bg-white border border-white/10 light:border-slate-300 space-y-3 text-xs">
+          <div className="flex items-center justify-between">
+            <span className="font-bold text-slate-200 light:text-slate-800 flex items-center gap-1.5">
+              <Mic className="w-3.5 h-3.5 text-brand-cyan" />
+              <span>Speech-to-Text (OpenAI Whisper)</span>
+            </span>
+            {!hasOpenAI && (
+              <button
+                onClick={() => setCurrentView('settings')}
+                className="text-[11px] text-amber-400 hover:underline flex items-center gap-1 font-semibold"
+              >
+                <Settings className="w-3 h-3" />
+                <span>Setup OpenAI Key</span>
+              </button>
+            )}
+          </div>
+
+          <div className="flex gap-2">
+            <select
+              value={selectedMediaId || transcribableMedia[0]?.id || ''}
+              onChange={e => setSelectedMediaId(e.target.value)}
+              className="flex-1 px-2.5 py-1.5 rounded-lg bg-studio-850 light:bg-slate-50 border border-white/10 light:border-slate-300 text-slate-100 light:text-slate-900"
+            >
+              {transcribableMedia.length === 0 ? (
+                <option value="">No uploaded audio/video files yet</option>
+              ) : (
+                transcribableMedia.map(m => (
+                  <option key={m.id} value={m.id}>
+                    {m.name} ({m.extension})
+                  </option>
+                ))
+              )}
+            </select>
+            <button
+              onClick={handleTranscribeMedia}
+              disabled={isTranscribing || transcribableMedia.length === 0}
+              className="px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-white font-bold text-xs disabled:opacity-40 flex items-center gap-1 shrink-0"
+            >
+              {isTranscribing ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5" />
+              )}
+              <span>{isTranscribing ? 'Transcribing...' : 'Transcribe'}</span>
+            </button>
+          </div>
+
+          {sttError && (
+            <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-400 text-[11px] flex items-center gap-1.5">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              <span>{sttError}</span>
+            </div>
+          )}
         </div>
 
         {/* Input Text Box */}

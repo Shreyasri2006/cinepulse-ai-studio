@@ -157,6 +157,18 @@ export interface MediaAsset {
   createdAt: string;
 }
 
+export type ProviderId = 'openai' | 'runway' | 'luma' | 'replicate' | 'elevenlabs';
+
+export interface ProviderStatusInfo {
+  id: ProviderId;
+  name: string;
+  capabilities: string[];
+  configured: boolean;
+  source: 'env' | 'settings' | 'none';
+  maskedKey?: string;
+  docsUrl: string;
+}
+
 export type StudioView =
   | 'dashboard'
   | 'generator'

@@ -129,19 +129,28 @@ npx tsx server/test-api.ts
 - `POST /api/export/:jobId/cancel` — Cancel an active FFmpeg render job
 - `GET /api/export/files/:filename` — Stream or download (`?download=1`) completed renders
 - `GET /api/export/history/:projectId` — List past export renders for a project
+- `GET /api/providers/status` — Masked status of `openai`, `runway`, `luma`, `replicate`, and `elevenlabs`
+- `POST /api/providers/config` — Securely store API keys on backend (`server/data/providers.json`, never exposed to frontend)
+- `POST /api/providers/:providerId/test` — Verify live connectivity with the selected AI provider
+- `POST /api/ai/generate-video` — Start real AI video generation (`428 PROVIDER_NOT_CONFIGURED` if unconfigured)
+- `POST /api/ai/jobs/:id/cancel` — Cancel an active AI generation job
+- `POST /api/ai/tts` — Synthesize studio MP3 voiceover via ElevenLabs or OpenAI TTS (`428` if unconfigured)
+- `POST /api/ai/transcribe` — Transcribe uploaded audio/video via OpenAI Whisper (`428` if unconfigured)
 
 ---
 
-## ⚙️ Environment Variables (Optional)
+## ⚙️ Environment Variables & AI Provider Setup
 
-Configure in `.env` in the project root or through the in-app **Settings** panel:
+Configure in `.env` in the project root or through the in-app **Settings → AI Provider Adapter Credentials** panel (stored server-side only):
 
 ```env
 PORT=3001
+FFMPEG_PATH=
 RUNWAY_API_KEY=your_runway_key_here
 LUMA_API_KEY=your_luma_key_here
+REPLICATE_API_TOKEN=your_replicate_token_here
 OPENAI_API_KEY=your_openai_key_here
 ELEVENLABS_API_KEY=your_elevenlabs_key_here
 ```
 
-*Note: Without external API keys, CinePulse automatically operates using the built-in Neural Studio Engine v4.2, guaranteeing 100% operational functionality offline or without third-party billing.*
+*Note: When external video/voice provider keys are not configured, CinePulse displays a clear setup prompt rather than simulating fake AI generation results.*

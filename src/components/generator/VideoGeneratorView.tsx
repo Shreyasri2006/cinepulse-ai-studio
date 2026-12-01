@@ -1,27 +1,27 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useStudio } from '../../context/StudioContext';
-import { VideoStyleOption } from '../../types';
+import { ProviderStatusInfo } from '../../types';
 import { ApiService } from '../../services/api';
 import {
   Wand2,
   Sparkles,
   Camera,
   Layers,
-  Sliders,
   Image as ImageIcon,
   User,
   Eye,
   Film,
-  Play,
   CheckCircle2,
   AlertCircle,
   RefreshCw,
   Plus,
-  HelpCircle
+  HelpCircle,
+  Settings,
+  XCircle
 } from 'lucide-react';
 
 export const VideoGeneratorView: React.FC = () => {
-  const { styles, activeProject, updateActiveProject, setCurrentView, showToast } = useStudio();
+  const { styles, activeProject, updateActiveProject, setCurrentView, loadMediaAssets, showToast } = useStudio();
 
   // Mode Selection
   const [genMode, setGenMode] = useState<
@@ -58,10 +58,26 @@ export const VideoGeneratorView: React.FC = () => {
   // Source Image for Image-to-Video
   const [sourceImageUrl, setSourceImageUrl] = useState('');
 
-  // Generation State
+  // Provider & Generation State
+  const [selectedProvider, setSelectedProvider] = useState<'auto' | 'runway' | 'luma' | 'replicate' | 'openai'>('auto');
+  const [providerList, setProviderList] = useState<ProviderStatusInfo[]>([]);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [generationProgress, setGenerationProgress] = useState(0);
+  const [generationStage, setGenerationStage] = useState('');
+  const [generationError, setGenerationError] = useState<{ message: string; needsSetup?: boolean } | null>(null);
   const [generatedVideoUrl, setGeneratedVideoUrl] = useState<string | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    ApiService.getProvidersStatus().then(list => setProviderList(list));
+    return () => {
+      if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+    };
+  }, []);
+
+  const videoProviders = providerList.filter(p => p.capabilities.includes('video'));
+  const hasAnyVideoProvider = videoProviders.some(p => p.configured);
 
   const currentStyleObj = styles.find(s => s.id === selectedStyle) || styles[0];
 
@@ -71,11 +87,14 @@ export const VideoGeneratorView: React.FC = () => {
       return;
     }
 
+    if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+    setGenerationError(null);
+    setGeneratedVideoUrl(null);
+
     try {
       setIsGenerating(true);
-      setGenerationProgress(10);
-      setGeneratedVideoUrl(null);
-      showToast('Initiating neural video synthesis...', 'info');
+      setGenerationProgress(5);
+      setGenerationStage('Submitting generation task...');
 
       const job = await ApiService.generateVideo({
         projectId: activeProject?.id || '',
@@ -90,30 +109,53 @@ export const VideoGeneratorView: React.FC = () => {
         lighting,
         characterReferenceUrl,
         motionIntensity,
-        sourceImageUrl: genMode === 'image-to-video' ? sourceImageUrl : undefined
+        sourceImageUrl: genMode === 'image-to-video' ? sourceImageUrl : undefined,
+        provider: selectedProvider
       });
 
-      // Poll generation progress
-      const pollTimer = setInterval(async () => {
+      setActiveJobId(job.id);
+      showToast(`Started generation via ${job.metadata?.provider || 'AI provider'}`, 'info');
+
+      pollTimerRef.current = window.setInterval(async () => {
         const statusJob = await ApiService.getJob(job.id);
         if (statusJob) {
           setGenerationProgress(statusJob.progress);
+          setGenerationStage(statusJob.metadata?.stage || 'Rendering video...');
           if (statusJob.status === 'completed') {
-            clearInterval(pollTimer);
+            if (pollTimerRef.current) clearInterval(pollTimerRef.current);
             setIsGenerating(false);
+            setActiveJobId(null);
             setGeneratedVideoUrl(statusJob.resultUrl || null);
+            await loadMediaAssets();
             showToast('AI Video generated successfully!', 'success');
           } else if (statusJob.status === 'failed') {
-            clearInterval(pollTimer);
+            if (pollTimerRef.current) clearInterval(pollTimerRef.current);
             setIsGenerating(false);
+            setActiveJobId(null);
+            setGenerationError({ message: statusJob.error || 'Video generation failed' });
             showToast(`Generation failed: ${statusJob.error}`, 'error');
           }
         }
-      }, 1000);
+      }, 1500);
     } catch (e: any) {
       setIsGenerating(false);
+      setActiveJobId(null);
+      setGenerationError({
+        message: e.message || 'Generation error',
+        needsSetup: e.code === 'PROVIDER_NOT_CONFIGURED'
+      });
       showToast(e.message || 'Generation error', 'error');
     }
+  };
+
+  const handleCancelGeneration = async () => {
+    if (!activeJobId) return;
+    await ApiService.cancelJob(activeJobId);
+    if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+    setIsGenerating(false);
+    setActiveJobId(null);
+    setGenerationError({ message: 'Generation cancelled.' });
+    showToast('Generation cancelled', 'info');
   };
 
   const handleAddToTimeline = () => {
@@ -536,25 +578,105 @@ export const VideoGeneratorView: React.FC = () => {
           </div>
         </div>
 
-        {/* Action Button: Generate */}
-        <div className="pt-2">
-          <button
-            onClick={handleStartGeneration}
-            disabled={isGenerating}
-            className="w-full py-3.5 px-6 rounded-xl font-bold text-sm text-white bg-gradient-to-r from-brand-600 via-brand-violet to-brand-cyan hover:opacity-95 transition-all shadow-xl shadow-brand-500/25 flex items-center justify-center gap-2 disabled:opacity-50 active:scale-[0.99]"
-          >
-            {isGenerating ? (
-              <>
-                <RefreshCw className="w-4 h-4 animate-spin" />
-                <span>Generating Neural Frames ({generationProgress}%)...</span>
-              </>
+        {/* Action Button & Provider Selector */}
+        <div className="p-4 rounded-xl bg-studio-900 light:bg-white border border-white/10 light:border-slate-300 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2">
+              <span className="font-bold text-slate-200 light:text-slate-800">AI Video Provider:</span>
+              <select
+                value={selectedProvider}
+                onChange={e => setSelectedProvider(e.target.value as any)}
+                className="px-2.5 py-1 rounded-lg bg-studio-850 light:bg-slate-50 border border-white/10 light:border-slate-300 text-slate-100 light:text-slate-900"
+              >
+                <option value="auto">Auto (First Configured Provider)</option>
+                <option value="runway">Runway Gen-3 / Gen-4</option>
+                <option value="luma">Luma Dream Machine</option>
+                <option value="replicate">Replicate (Minimax / Kling)</option>
+                <option value="openai">OpenAI Sora</option>
+              </select>
+            </div>
+
+            {hasAnyVideoProvider ? (
+              <span className="text-[11px] text-emerald-400 font-semibold flex items-center gap-1">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>
+                  Ready ({videoProviders.filter(p => p.configured).map(p => p.id).join(', ')})
+                </span>
+              </span>
             ) : (
-              <>
-                <Sparkles className="w-4 h-4" />
-                <span>Generate AI Video ({resolution} • {duration}s)</span>
-              </>
+              <button
+                onClick={() => setCurrentView('settings')}
+                className="text-[11px] text-amber-400 hover:text-amber-300 font-semibold flex items-center gap-1"
+              >
+                <Settings className="w-3.5 h-3.5" />
+                <span>Configure Provider API Key in Settings</span>
+              </button>
             )}
-          </button>
+          </div>
+
+          {!hasAnyVideoProvider && (
+            <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/25 text-amber-300 light:text-amber-800 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+                <span>
+                  <strong>Provider Setup Required:</strong> No video generation API key (Runway, Luma, Replicate, or OpenAI) is configured yet.
+                </span>
+              </div>
+              <button
+                onClick={() => setCurrentView('settings')}
+                className="px-3 py-1.5 rounded-lg bg-amber-500 text-black font-bold text-[11px] shrink-0 hover:bg-amber-400 transition-colors"
+              >
+                Open Settings
+              </button>
+            </div>
+          )}
+
+          {generationError && (
+            <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{generationError.message}</span>
+              </div>
+              {generationError.needsSetup && (
+                <button
+                  onClick={() => setCurrentView('settings')}
+                  className="px-3 py-1 rounded-lg bg-rose-500 text-white font-bold text-[11px] shrink-0"
+                >
+                  Configure Key
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className="flex gap-2">
+            <button
+              onClick={handleStartGeneration}
+              disabled={isGenerating}
+              className="flex-1 py-3.5 px-6 rounded-xl font-bold text-sm text-white bg-gradient-to-r from-brand-600 via-brand-violet to-brand-cyan hover:opacity-95 transition-all shadow-xl shadow-brand-500/25 flex items-center justify-center gap-2 disabled:opacity-50 active:scale-[0.99]"
+            >
+              {isGenerating ? (
+                <>
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                  <span>{generationStage || `Generating (${generationProgress}%)...`}</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-4 h-4" />
+                  <span>Generate AI Video ({resolution} • {duration}s)</span>
+                </>
+              )}
+            </button>
+
+            {isGenerating && (
+              <button
+                onClick={handleCancelGeneration}
+                className="px-4 py-3 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 font-bold text-xs border border-rose-500/30 flex items-center gap-1.5"
+              >
+                <XCircle className="w-4 h-4" />
+                <span>Cancel</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -586,18 +708,15 @@ export const VideoGeneratorView: React.FC = () => {
                 </div>
               </div>
             ) : generatedVideoUrl ? (
-              <div className="relative w-full h-full group">
-                <img
+              <div className="relative w-full h-full">
+                <video
                   src={generatedVideoUrl}
-                  alt="Generated Video Preview"
-                  className="w-full h-full object-cover"
+                  controls
+                  autoPlay
+                  loop
+                  className="w-full h-full object-contain bg-black"
                 />
-                <div className="absolute inset-0 bg-black/30 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-                  <div className="w-12 h-12 rounded-full bg-brand-600 text-white flex items-center justify-center shadow-xl">
-                    <Play className="w-5 h-5 ml-0.5 fill-current" />
-                  </div>
-                </div>
-                <div className="absolute bottom-2 left-2 px-2 py-0.5 rounded bg-black/80 text-[10px] font-mono text-emerald-400">
+                <div className="absolute top-2 left-2 px-2 py-0.5 rounded bg-black/80 text-[10px] font-mono text-emerald-400">
                   Ready ({duration}s)
                 </div>
               </div>

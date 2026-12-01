@@ -1,23 +1,23 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useStudio } from '../../context/StudioContext';
-import { VoiceProfile } from '../../types';
+import { ApiService } from '../../services/api';
 import {
   Mic2,
   Play,
   Pause,
   Sparkles,
   Sliders,
-  Volume2,
-  Gauge,
   Plus,
   ShieldCheck,
   CheckCircle2,
   RefreshCw,
-  Globe
+  Globe,
+  AlertCircle,
+  Settings
 } from 'lucide-react';
 
 export const VoiceStudioView: React.FC = () => {
-  const { voices, activeProject, updateActiveProject, setCurrentView, showToast } = useStudio();
+  const { voices, activeProject, updateActiveProject, setCurrentView, loadMediaAssets, showToast } = useStudio();
 
   const [selectedVoiceId, setSelectedVoiceId] = useState<string>(
     activeProject?.settings.defaultVoice || 'voice-marcus-cinema'
@@ -39,8 +39,21 @@ export const VoiceStudioView: React.FC = () => {
   const [cloneVoiceName, setCloneVoiceName] = useState('');
   const [consentVerified, setConsentVerified] = useState(false);
 
-  // Playback state using Web Speech API
+  // Playback state using Web Speech API & Real AI MP3 Synthesis
   const [isSpeaking, setIsSpeaking] = useState(false);
+  const [voiceProvider, setVoiceProvider] = useState<'auto' | 'elevenlabs' | 'openai'>('auto');
+  const [hasVoiceProvider, setHasVoiceProvider] = useState(false);
+  const [isSynthesizing, setIsSynthesizing] = useState(false);
+  const [generatedAudioUrl, setGeneratedAudioUrl] = useState<string | null>(null);
+  const [generatedDuration, setGeneratedDuration] = useState<number | null>(null);
+  const [synthError, setSynthError] = useState<{ message: string; needsSetup?: boolean } | null>(null);
+
+  useEffect(() => {
+    ApiService.getProvidersStatus().then(list => {
+      const ttsReady = list.some(p => p.capabilities.includes('tts') && p.configured);
+      setHasVoiceProvider(ttsReady);
+    });
+  }, []);
 
   const selectedVoice = voices.find(v => v.id === selectedVoiceId) || voices[0];
 
@@ -94,12 +107,45 @@ export const VoiceStudioView: React.FC = () => {
     }
   };
 
+  const handleSynthesizeStudioAI = async () => {
+    if (!speechText.trim()) {
+      showToast('Please enter narration text to synthesize.', 'error');
+      return;
+    }
+
+    try {
+      setIsSynthesizing(true);
+      setSynthError(null);
+      const result = await ApiService.synthesizeVoice({
+        text: speechText.trim(),
+        voiceId: selectedVoice?.id || selectedVoiceId,
+        provider: voiceProvider,
+        speed,
+        pitch,
+        emotion
+      });
+
+      setGeneratedAudioUrl(result.audioUrl);
+      setGeneratedDuration(result.duration);
+      await loadMediaAssets();
+      showToast(`Synthesized studio MP3 via ${result.provider}!`, 'success');
+    } catch (err: any) {
+      setSynthError({
+        message: err.message || 'Voice synthesis failed',
+        needsSetup: err.code === 'PROVIDER_NOT_CONFIGURED'
+      });
+      showToast(err.message || 'Voice synthesis failed', 'error');
+    } finally {
+      setIsSynthesizing(false);
+    }
+  };
+
   const handleApplyToProject = () => {
     if (!activeProject) return;
 
-    // Words calculation
     const words = speechText.trim().split(/\s+/).filter(w => w.length > 0);
-    const clipDuration = Math.max(2, Math.round((words.length / (145 * speed)) * 60 * 10) / 10);
+    const clipDuration =
+      generatedDuration || Math.max(2, Math.round((words.length / (145 * speed)) * 60 * 10) / 10);
 
     const voiceName = selectedVoice?.name || 'AI Narrator';
     const voiceId = selectedVoice?.id || selectedVoiceId;
@@ -111,7 +157,7 @@ export const VoiceStudioView: React.FC = () => {
         start: 0,
         duration: clipDuration,
         sourceStart: 0,
-        mediaUrl: '',
+        mediaUrl: generatedAudioUrl || '',
         mediaType: 'audio' as const,
         volume,
         speed,
@@ -335,37 +381,97 @@ export const VoiceStudioView: React.FC = () => {
           </div>
         </div>
 
-        {/* Audio Waveform & Action Controls */}
-        <div className="p-4 rounded-xl bg-studio-900 light:bg-white border border-white/10 light:border-slate-300 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <button
-              onClick={handlePreviewSpeech}
-              className="w-12 h-12 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white flex items-center justify-center shadow-lg shadow-emerald-600/30 transition-transform active:scale-95"
-            >
-              {isSpeaking ? (
-                <Pause className="w-5 h-5 fill-current" />
-              ) : (
-                <Play className="w-5 h-5 ml-0.5 fill-current" />
-              )}
-            </button>
-            <div>
-              <div className="text-xs font-bold text-white light:text-slate-900">
-                {isSpeaking ? 'Playing Voiceover Preview...' : 'Preview Voice Acoustics'}
+        {/* Audio Synthesis & Browser Audition Controls */}
+        <div className="p-4 rounded-xl bg-studio-900 light:bg-white border border-white/10 light:border-slate-300 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <button
+                onClick={handlePreviewSpeech}
+                className="w-11 h-11 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white flex items-center justify-center shadow-lg shadow-emerald-600/30 transition-transform active:scale-95"
+              >
+                {isSpeaking ? (
+                  <Pause className="w-4 h-4 fill-current" />
+                ) : (
+                  <Play className="w-4 h-4 ml-0.5 fill-current" />
+                )}
+              </button>
+              <div>
+                <div className="text-xs font-bold text-white light:text-slate-900">
+                  {isSpeaking ? 'Playing Browser Audition...' : 'Browser Web Speech Audition'}
+                </div>
+                <div className="text-[11px] text-slate-400 font-mono">
+                  {selectedVoice?.name || 'Marcus Vance'} • {emotion} delivery
+                </div>
               </div>
-              <div className="text-[11px] text-slate-400 font-mono">
-                {selectedVoice?.name || 'Marcus Vance'} • {emotion} delivery
-              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={voiceProvider}
+                onChange={e => setVoiceProvider(e.target.value as any)}
+                className="px-2.5 py-2 rounded-lg bg-studio-850 light:bg-slate-50 border border-white/10 light:border-slate-300 text-xs text-slate-100 light:text-slate-900"
+              >
+                <option value="auto">Auto AI Voice (ElevenLabs/OpenAI)</option>
+                <option value="elevenlabs">ElevenLabs v2</option>
+                <option value="openai">OpenAI TTS-1</option>
+              </select>
+
+              <button
+                onClick={handleSynthesizeStudioAI}
+                disabled={isSynthesizing}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-brand-600 hover:bg-brand-500 text-white font-bold text-xs shadow-md disabled:opacity-50"
+              >
+                {isSynthesizing ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
+                )}
+                <span>{isSynthesizing ? 'Synthesizing...' : 'Generate Studio MP3'}</span>
+              </button>
+
+              <button
+                onClick={handleApplyToProject}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:opacity-95 text-white font-bold text-xs shadow-lg shadow-emerald-600/20 active:scale-95"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Apply to Timeline</span>
+              </button>
             </div>
           </div>
 
-          {/* Action: Apply to Project */}
-          <button
-            onClick={handleApplyToProject}
-            className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:opacity-95 text-white font-bold text-xs shadow-lg shadow-emerald-600/20 active:scale-95"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Apply Voiceover to Project</span>
-          </button>
+          {!hasVoiceProvider && (
+            <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/25 text-amber-300 light:text-amber-800 text-xs flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>
+                  To render downloadable AI MP3 voiceovers, configure an <strong>ElevenLabs</strong> or <strong>OpenAI</strong> key in Settings.
+                </span>
+              </div>
+              <button
+                onClick={() => setCurrentView('settings')}
+                className="px-3 py-1 rounded-lg bg-amber-500 text-black font-bold text-[11px] shrink-0 flex items-center gap-1"
+              >
+                <Settings className="w-3 h-3" />
+                <span>Settings</span>
+              </button>
+            </div>
+          )}
+
+          {synthError && (
+            <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{synthError.message}</span>
+            </div>
+          )}
+
+          {generatedAudioUrl && (
+            <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 space-y-2">
+              <div className="text-[11px] font-bold text-emerald-400">
+                Studio MP3 Ready ({generatedDuration}s) — Added to Media Bin
+              </div>
+              <audio src={generatedAudioUrl} controls className="w-full" />
+            </div>
+          )}
         </div>
       </div>
 

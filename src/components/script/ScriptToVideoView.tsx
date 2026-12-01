@@ -128,11 +128,15 @@ export const ScriptToVideoView: React.FC = () => {
             )
           );
           showToast(`Scene ${scene.sceneNumber} regenerated!`, 'success');
+        } else if (statusJob && statusJob.status === 'failed') {
+          clearInterval(checkInterval);
+          setRegeneratingSceneId(null);
+          showToast(statusJob.error || 'Scene regeneration failed', 'error');
         }
-      }, 1000);
+      }, 1500);
     } catch (e: any) {
       setRegeneratingSceneId(null);
-      showToast('Scene regeneration failed', 'error');
+      showToast(e.message || 'Scene regeneration failed', 'error');
     }
   };
 
