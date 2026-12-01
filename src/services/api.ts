@@ -1,0 +1,299 @@
+import { Project, VideoStyleOption, VoiceProfile, AIJob, Scene } from '../types';
+
+const API_BASE = '/api';
+
+export const ApiService = {
+  // Projects
+  async getProjects(params?: { search?: string; style?: string; trash?: boolean; sort?: string }): Promise<Project[]> {
+    try {
+      const q = new URLSearchParams();
+      if (params?.search) q.append('search', params.search);
+      if (params?.style) q.append('style', params.style);
+      if (params?.trash !== undefined) q.append('trash', String(params.trash));
+      if (params?.sort) q.append('sort', params.sort);
+
+      const res = await fetch(`${API_BASE}/projects?${q.toString()}`);
+      if (!res.ok) throw new Error('Failed to fetch projects');
+      const data = await res.json();
+      return data.projects || [];
+    } catch (e) {
+      console.warn('API getProjects fallback to local cache:', e);
+      return this.getLocalProjects(params?.trash);
+    }
+  },
+
+  async getProjectById(id: string): Promise<Project | null> {
+    try {
+      const res = await fetch(`${API_BASE}/projects/${id}`);
+      if (!res.ok) throw new Error('Failed to fetch project');
+      const data = await res.json();
+      return data.project || null;
+    } catch (e) {
+      console.warn('API getProjectById fallback:', e);
+      const all = this.getLocalProjects();
+      return all.find(p => p.id === id) || null;
+    }
+  },
+
+  async createProject(data: Partial<Project>): Promise<Project> {
+    try {
+      const res = await fetch(`${API_BASE}/projects`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data)
+      });
+      if (!res.ok) throw new Error('Failed to create project');
+      const result = await res.json();
+      return result.project;
+    } catch (e) {
+      console.warn('API createProject fallback:', e);
+      const newProj: Project = {
+        id: 'proj-' + Date.now(),
+        title: data.title || 'Untitled Project',
+        description: data.description || 'Created in CinePulse Studio',
+        aspectRatio: data.aspectRatio || '16:9',
+        resolution: data.resolution || '1080p',
+        fps: 30,
+        duration: 10,
+        thumbnail: data.thumbnail || 'https://images.unsplash.com/photo-1574717024653-61fd2cf4d44d?auto=format&fit=crop&w=1200&q=80',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        isTrash: false,
+        version: 1,
+        tags: data.tags || ['AI Video'],
+        scenes: data.scenes || [],
+        tracks: data.tracks || [],
+        settings: {
+          defaultStyle: 'realistic-cinematic',
+          defaultVoice: 'voice-marcus-cinema',
+          cameraMovement: 'dolly-in',
+          lightingPreset: 'cinematic',
+          negativePrompt: 'blurry, low quality',
+          musicVolume: 0.6,
+          voiceVolume: 1.0,
+          subtitlesEnabled: true,
+          subtitleStyle: {
+            fontFamily: 'Plus Jakarta Sans',
+            fontSize: 22,
+            textColor: '#ffffff',
+            bgColor: 'rgba(0,0,0,0.7)',
+            highlightColor: '#6366f1',
+            position: 'bottom',
+            animation: 'karaoke',
+            outline: true,
+          }
+        },
+        history: [{
+          timestamp: new Date().toISOString(),
+          action: 'Project Created',
+          version: 1,
+          summary: 'Initialized project locally.'
+        }]
+      };
+      const existing = this.getLocalProjects();
+      existing.unshift(newProj);
+      localStorage.setItem('cinepulse_projects', JSON.stringify(existing));
+      return newProj;
+    }
+  },
+
+  async updateProject(id: string, updates: Partial<Project>, actionSummary?: string): Promise<Project | null> {
+    try {
+      const res = await fetch(`${API_BASE}/projects/${id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ updates, actionSummary })
+      });
+      if (!res.ok) throw new Error('Failed to update project');
+      const data = await res.json();
+      return data.project;
+    } catch (e) {
+      console.warn('API updateProject fallback:', e);
+      const all = this.getLocalProjects();
+      const idx = all.findIndex(p => p.id === id);
+      if (idx !== -1) {
+        all[idx] = { ...all[idx], ...updates, updatedAt: new Date().toISOString() };
+        localStorage.setItem('cinepulse_projects', JSON.stringify(all));
+        return all[idx];
+      }
+      return null;
+    }
+  },
+
+  async duplicateProject(id: string): Promise<Project | null> {
+    try {
+      const res = await fetch(`${API_BASE}/projects/${id}/duplicate`, { method: 'POST' });
+      if (!res.ok) throw new Error('Failed to duplicate project');
+      const data = await res.json();
+      return data.project;
+    } catch (e) {
+      console.warn('API duplicateProject fallback:', e);
+      return null;
+    }
+  },
+
+  async softDeleteProject(id: string): Promise<boolean> {
+    try {
+      const res = await fetch(`${API_BASE}/projects/${id}`, { method: 'DELETE' });
+      return res.ok;
+    } catch (e) {
+      const all = this.getLocalProjects();
+      const p = all.find(item => item.id === id);
+      if (p) {
+        p.isTrash = true;
+        localStorage.setItem('cinepulse_projects', JSON.stringify(all));
+        return true;
+      }
+      return false;
+    }
+  },
+
+  async restoreProject(id: string): Promise<boolean> {
+    try {
+      const res = await fetch(`${API_BASE}/projects/${id}/restore`, { method: 'POST' });
+      return res.ok;
+    } catch (e) {
+      const all = this.getLocalProjects(true);
+      const p = all.find(item => item.id === id);
+      if (p) {
+        p.isTrash = false;
+        localStorage.setItem('cinepulse_projects', JSON.stringify(all));
+        return true;
+      }
+      return false;
+    }
+  },
+
+  async purgeProject(id: string): Promise<boolean> {
+    try {
+      const res = await fetch(`${API_BASE}/projects/${id}/purge`, { method: 'DELETE' });
+      return res.ok;
+    } catch (e) {
+      let all = this.getLocalProjects(true);
+      all = all.filter(p => p.id !== id);
+      localStorage.setItem('cinepulse_projects', JSON.stringify(all));
+      return true;
+    }
+  },
+
+  async emptyTrash(): Promise<number> {
+    try {
+      const res = await fetch(`${API_BASE}/trash/empty`, { method: 'DELETE' });
+      const data = await res.json();
+      return data.count || 0;
+    } catch (e) {
+      let all = this.getLocalProjects(true);
+      const count = all.filter(p => p.isTrash).length;
+      all = all.filter(p => !p.isTrash);
+      localStorage.setItem('cinepulse_projects', JSON.stringify(all));
+      return count;
+    }
+  },
+
+  // Styles & Voices Catalogs
+  async getStyles(): Promise<VideoStyleOption[]> {
+    try {
+      const res = await fetch(`${API_BASE}/styles`);
+      if (!res.ok) throw new Error('Failed to load styles');
+      const data = await res.json();
+      return data.styles;
+    } catch (e) {
+      return [];
+    }
+  },
+
+  async getVoices(): Promise<VoiceProfile[]> {
+    try {
+      const res = await fetch(`${API_BASE}/voices`);
+      if (!res.ok) throw new Error('Failed to load voices');
+      const data = await res.json();
+      return data.voices;
+    } catch (e) {
+      return [];
+    }
+  },
+
+  async getAudioAssets(): Promise<{ tracks: any[]; sfx: any[] }> {
+    try {
+      const res = await fetch(`${API_BASE}/audio`);
+      if (!res.ok) throw new Error('Failed to load audio');
+      return await res.json();
+    } catch (e) {
+      return { tracks: [], sfx: [] };
+    }
+  },
+
+  // AI Video Generation
+  async generateVideo(payload: any): Promise<AIJob> {
+    const res = await fetch(`${API_BASE}/ai/generate-video`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok) throw new Error('Video generation request failed');
+    const data = await res.json();
+    return data.job;
+  },
+
+  async getJob(id: string): Promise<AIJob | null> {
+    try {
+      const res = await fetch(`${API_BASE}/ai/jobs/${id}`);
+      if (!res.ok) return null;
+      const data = await res.json();
+      return data.job;
+    } catch (e) {
+      return null;
+    }
+  },
+
+  // AI Script to Scenes
+  async scriptToScenes(payload: { script: string; style: string; targetDuration?: number; voiceId?: string }): Promise<Scene[]> {
+    const res = await fetch(`${API_BASE}/ai/script-to-scenes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok) throw new Error('Script conversion failed');
+    const data = await res.json();
+    return data.scenes;
+  },
+
+  // AI Assistant
+  async askAssistant(message: string, context?: any): Promise<string> {
+    try {
+      const res = await fetch(`${API_BASE}/ai/assistant`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message, context })
+      });
+      const data = await res.json();
+      return data.reply;
+    } catch (e) {
+      return 'The AI assistant is analyzing your prompt. Make sure to specify key camera movements, subject attire, and atmospheric lighting.';
+    }
+  },
+
+  // Subtitles
+  async generateSubtitles(text: string, duration: number, format: 'srt' | 'vtt'): Promise<{ cues: any[]; rawOutput: string }> {
+    const res = await fetch(`${API_BASE}/ai/subtitles`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, duration, format })
+    });
+    return await res.json();
+  },
+
+  // Local Projects Helper
+  getLocalProjects(trashOnly?: boolean): Project[] {
+    try {
+      const raw = localStorage.getItem('cinepulse_projects');
+      if (raw) {
+        const all: Project[] = JSON.parse(raw);
+        return all.filter(p => (trashOnly ? p.isTrash : !p.isTrash));
+      }
+    } catch (e) {
+      // ignore
+    }
+    return [];
+  }
+};

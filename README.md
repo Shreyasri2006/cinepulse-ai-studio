@@ -1,0 +1,132 @@
+# CinePulse AI Studio 🎬
+### Professional-Grade AI Video Creation & Editing Platform
+
+CinePulse is an advanced, commercial-grade web studio that combines cutting-edge AI video generation, traditional non-linear timeline editing, character animation, voice synthesis, intelligent subtitle creation, and effects processing into one cohesive web suite.
+
+---
+
+## 🌟 Key Capabilities & Features
+
+### 1. Main Studio Dashboard
+- **Create New Project**: Instant project initialization with custom aspect ratios (`16:9`, `9:16`, `1:1`, `4:5`, `21:9`) and resolutions (`720p`, `1080p`, `2K`, `4K`).
+- **Project Lifecycle Management**: Search, tag filtering, style sorting, inline renaming, instant duplication, and audit timestamps.
+- **Project Trash Bin**: Safe soft-deletion, instant restoration, permanent purge, and empty trash confirmation.
+
+### 2. AI Video Generation Studio
+- **Multi-Modal Generation**:
+  - Text-to-Video
+  - Image-to-Video
+  - Multi-Image Animation
+  - Story-to-Video
+  - Video Enhancement
+- **Visual Style Library (20 Fully Configured Styles)**:
+  1. Realistic Cinematic (35mm anamorphic prime lens, DaVinci Resolve color grade)
+  2. 3D Animation (Raytraced CGI, subsurface scattering)
+  3. 2D Animation (Studio Ghibli cel animation fluidity)
+  4. Cartoon Style (Squash and stretch physics)
+  5. Anime Style (Makoto Shinkai starry twilight aesthetic)
+  6. Pixar-Inspired 3D (Subsurface skin glow, emotive character rigs)
+  7. Comic Book Style (Halftone dots, Spider-Verse ink crosshatching)
+  8. Watercolor Animation (Artistic color bleeds, textured paper)
+  9. Clay Animation (Tactile plasticine claymation)
+  10. Fantasy Epic (Lord of the Rings scale, magical particles)
+  11. Sci-Fi Future (Interstellar spaceship aesthetics, holographic HUDs)
+  12. Cyberpunk Neon (Rain-slicked Neo-Tokyo streets, neon volumetric glow)
+  13. Vintage Film (1970s Kodachrome 16mm grain and light leaks)
+  14. Documentary (National Geographic / BBC Earth naturalistic realism)
+  15. Educational Animation (Kurzgesagt flat vector infographics)
+  16. Whiteboard Animation (Hand-drawn marker sketches)
+  17. Motion Graphics (Kinetic typography and geometric branding)
+  18. Minimalist Illustrations (Editorial negative space)
+  19. Hyper-Realistic (8K Hasselblad uncompressed fidelity)
+  20. Custom Style (User-tailored prompts, lighting, and LUT blends)
+- **Advanced Character & Motion Generation**:
+  - Seed-locked character consistency across sequential scenes
+  - Facial expression controls (Determined, Joyous, Suspenseful, Calm, Fierce)
+  - Locomotion & actions (Walking, running, dancing, talking with gestures)
+  - AI lip synchronization toggle
+  - Negative prompt exclusions for unwanted artifacts.
+
+### 3. Script-to-Video Engine & Storyboard
+- **Auto-Segmentation**: AI parses scripts into individual scenes with camera angles, lighting, and suggested durations.
+- **Editable Storyboard**: Review, edit visual prompts, adjust durations, and **regenerate individual scenes** without re-rendering the entire project.
+- **One-Click Timeline Assembly**: Compiles scenes into synchronized video, voiceover, background music, and subtitle tracks.
+
+### 4. Professional Multi-Track Timeline Video Editor
+- **Multi-Track Editing**:
+  - Video master track
+  - Audio / Soundtrack track
+  - AI Voiceover track
+  - Synchronized Subtitle track
+- **Precision Tools**:
+  - Interactive scrubbing playhead with timecode display (`00:00:00:00`)
+  - Razor blade splitting tool (`S` key or blade tool)
+  - Clip trimming handles (drag left/right edge to adjust in-points and duration)
+  - Clip movement & re-sequencing
+  - Zoomable timeline ruler (`30px/s` to `150px/s`)
+  - Track locking & muting.
+- **Effects & Transitions Library**:
+  - Real-time CSS and Canvas filters (Teal & Orange, Cyberpunk Glow, Vintage 1970s, Noir B&W, Soft Glow, Film Grain)
+  - Scene transitions (Fade in/out, Cross dissolve, Zoom, Slide, Wipe, Glitch flash).
+
+### 5. AI Voice Generation Studio
+- **Multi-Talent Voice Catalog**: Male and female voices spanning cinematic trailers, British storytelling, BBC nature documentaries, tech explainers, cartoon mascots, and broadcast news.
+- **Acoustic Controls**: Speed cadence (`0.5x` - `2.0x`), pitch adjustments, emotional delivery modes, and volume control.
+- **Compliance & Voice Cloning**: Custom voice cloning workflow with mandatory consent verification safeguard.
+
+### 6. Automatic Subtitle Generator
+- **Speech-to-Text Synchronization**: Word-level timestamps and punctuation.
+- **Animated Captions**: Karaoke word glowing, bouncy pop-in, typewriter reveals.
+- **Full Typography**: Custom fonts (JetBrains Mono, Plus Jakarta Sans, Inter, Impact), colors, outlines, and screen positioning.
+- **SRT & VTT Export**: Immediate download of standardized subtitle files.
+
+### 7. AI Creative Director Assistant
+- Embedded drawer that reads active project context to enhance prompts, doctor scripts, suggest camera framing, and recommend voice/audio pairings.
+
+### 8. Rich Theme & Design System
+- **Dark Mode (Default)**: Cinematic obsidian, neon cyan, electric violet, and amber glows.
+- **Light Mode**: High-productivity slate ivory interface.
+- **System Default**: Automatically matches OS appearance settings.
+
+---
+
+## 🚀 Running Locally
+
+### 1. Install Dependencies
+```bash
+npm install
+```
+
+### 2. Run in Development Mode
+Starts both the frontend Vite dev server (port 5173) and backend API server (port 3001) concurrently:
+```bash
+npm run dev
+```
+
+Or run them individually:
+```bash
+npm run server   # Starts Express API backend on http://localhost:3001
+npm run client   # Starts Vite development server on http://localhost:5173
+```
+
+### 3. Production Build & Run
+```bash
+npm run build    # Compiles TypeScript and builds optimized Vite bundle
+npm run server   # Serves both the web studio and API on http://localhost:3001
+```
+
+---
+
+## ⚙️ Environment Variables (Optional)
+
+Configure in `.env` in the project root or through the in-app **Settings** panel:
+
+```env
+PORT=3001
+RUNWAY_API_KEY=your_runway_key_here
+LUMA_API_KEY=your_luma_key_here
+OPENAI_API_KEY=your_openai_key_here
+ELEVENLABS_API_KEY=your_elevenlabs_key_here
+```
+
+*Note: Without external API keys, CinePulse automatically operates using the built-in Neural Studio Engine v4.2, guaranteeing 100% operational functionality offline or without third-party billing.*
