@@ -1,4 +1,4 @@
-import { Project, VideoStyleOption, VoiceProfile, AIJob, Scene } from '../types';
+import { Project, VideoStyleOption, VoiceProfile, AIJob, Scene, MediaAsset } from '../types';
 
 const API_BASE = '/api';
 
@@ -271,6 +271,64 @@ export const ApiService = {
     } catch (e) {
       return 'The AI assistant is analyzing your prompt. Make sure to specify key camera movements, subject attire, and atmospheric lighting.';
     }
+  },
+
+  // Real Media Upload & Persistence
+  async getUploadedMedia(type?: string): Promise<MediaAsset[]> {
+    const q = type && type !== 'all' ? `?type=${encodeURIComponent(type)}` : '';
+    const res = await fetch(`${API_BASE}/media${q}`);
+    if (!res.ok) throw new Error('Failed to load uploaded media');
+    const data = await res.json();
+    return data.media || [];
+  },
+
+  uploadMediaFile(
+    file: File,
+    metadata: { duration?: number; width?: number; height?: number },
+    onProgress?: (percent: number) => void
+  ): Promise<MediaAsset> {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      const formData = new FormData();
+      formData.append('file', file);
+      if (metadata.duration !== undefined) formData.append('duration', String(metadata.duration));
+      if (metadata.width !== undefined) formData.append('width', String(metadata.width));
+      if (metadata.height !== undefined) formData.append('height', String(metadata.height));
+
+      xhr.open('POST', `${API_BASE}/media/upload`);
+
+      xhr.upload.onprogress = event => {
+        if (event.lengthComputable && onProgress) {
+          const pct = Math.round((event.loaded / event.total) * 100);
+          onProgress(pct);
+        }
+      };
+
+      xhr.onload = () => {
+        try {
+          const parsed = JSON.parse(xhr.responseText || '{}');
+          if (xhr.status >= 200 && xhr.status < 300 && parsed.media) {
+            resolve(parsed.media);
+          } else {
+            reject(new Error(parsed.error || `Upload failed with status ${xhr.status}`));
+          }
+        } catch {
+          reject(new Error(`Upload failed with status ${xhr.status}`));
+        }
+      };
+
+      xhr.onerror = () => reject(new Error('Network error while uploading media file.'));
+      xhr.send(formData);
+    });
+  },
+
+  async deleteMediaAsset(id: string): Promise<boolean> {
+    const res = await fetch(`${API_BASE}/media/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || 'Failed to delete media asset');
+    }
+    return true;
   },
 
   // Subtitles

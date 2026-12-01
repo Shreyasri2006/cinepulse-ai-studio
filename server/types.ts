@@ -64,7 +64,7 @@ export interface Scene {
 export interface TimelineTrack {
   id: string;
   name: string;
-  type: 'video' | 'audio' | 'voice' | 'subtitle' | 'text' | 'effect';
+  type: 'video' | 'audio' | 'image' | 'voice' | 'subtitle' | 'text' | 'effect';
   color: string;
   muted: boolean;
   locked: boolean;
@@ -139,4 +139,20 @@ export interface VideoStyleOption {
   promptModifier: string;
   badge: string;
   previewBg: string;
+}
+
+export interface MediaAsset {
+  id: string;
+  name: string;
+  originalName: string;
+  filename: string;
+  type: 'video' | 'audio' | 'image';
+  mimeType: string;
+  extension: string;
+  size: number;
+  duration?: number;
+  width?: number;
+  height?: number;
+  url: string;
+  createdAt: string;
 }

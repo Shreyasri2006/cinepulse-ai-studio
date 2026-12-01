@@ -1,6 +1,7 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { Project, StudioView, VideoStyleOption, VoiceProfile, TimelineClip, Scene } from '../types';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import { Project, StudioView, VideoStyleOption, VoiceProfile, TimelineClip, MediaAsset, TimelineTrack } from '../types';
 import { ApiService } from '../services/api';
+import { validateMediaFile, extractMediaMetadata } from '../utils/media';
 
 interface Toast {
   id: string;
@@ -15,6 +16,8 @@ interface StudioContextType {
   activeProject: Project | null;
   styles: VideoStyleOption[];
   voices: VoiceProfile[];
+  mediaAssets: MediaAsset[];
+  mediaLoading: boolean;
   loading: boolean;
   toasts: Toast[];
 
@@ -50,9 +53,19 @@ interface StudioContextType {
   setSelectedClipId: (id: string | null) => void;
   setSelectedTrackId: (id: string | null) => void;
   addClipToTrack: (trackId: string, clip: Partial<TimelineClip>) => void;
-  updateClip: (trackId: string, clipId: string, updates: Partial<TimelineClip>) => void;
+  updateClip: (trackId: string, clipId: string, updates: Partial<TimelineClip>, persist?: boolean) => void;
+  commitProjectTracks: (summary?: string) => Promise<void>;
   deleteClip: (trackId: string, clipId: string) => void;
   splitClip: (trackId: string, clipId: string, atTime: number) => void;
+
+  // Media Library & Upload operations
+  loadMediaAssets: () => Promise<void>;
+  uploadMediaFiles: (
+    files: FileList | File[],
+    onProgress?: (fileName: string, percent: number) => void
+  ) => Promise<MediaAsset[]>;
+  deleteMediaAsset: (id: string) => Promise<void>;
+  addMediaAssetToTimeline: (asset: MediaAsset, targetTrackId?: string, startTime?: number) => void;
 
   // Toast
   showToast: (message: string, type?: 'success' | 'info' | 'error') => void;
@@ -66,8 +79,11 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [activeProject, setActiveProject] = useState<Project | null>(null);
   const [styles, setStyles] = useState<VideoStyleOption[]>([]);
   const [voices, setVoices] = useState<VoiceProfile[]>([]);
+  const [mediaAssets, setMediaAssets] = useState<MediaAsset[]>([]);
+  const [mediaLoading, setMediaLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const activeProjectRef = useRef<Project | null>(null);
 
   // Timeline Playhead
   const [currentTime, setCurrentTime] = useState<number>(0);
@@ -117,12 +133,29 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   useEffect(() => {
+    activeProjectRef.current = activeProject;
+  }, [activeProject]);
+
+  const loadMediaAssets = async () => {
+    try {
+      setMediaLoading(true);
+      const list = await ApiService.getUploadedMedia();
+      setMediaAssets(list);
+    } catch (e) {
+      console.error('Failed to load media assets:', e);
+    } finally {
+      setMediaLoading(false);
+    }
+  };
+
+  useEffect(() => {
     const initData = async () => {
       await loadProjects();
       const loadedStyles = await ApiService.getStyles();
       setStyles(loadedStyles);
       const loadedVoices = await ApiService.getVoices();
       setVoices(loadedVoices);
+      await loadMediaAssets();
     };
     initData();
   }, []);
@@ -237,9 +270,15 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     showToast(`Added clip: "${newClip.title}"`, 'success');
   };
 
-  const updateClip = (trackId: string, clipId: string, updates: Partial<TimelineClip>) => {
-    if (!activeProject) return;
-    const newTracks = activeProject.tracks.map(track => {
+  const updateClip = (
+    trackId: string,
+    clipId: string,
+    updates: Partial<TimelineClip>,
+    persist = true
+  ) => {
+    const current = activeProjectRef.current;
+    if (!current) return;
+    const newTracks = current.tracks.map(track => {
       if (track.id === trackId) {
         return {
           ...track,
@@ -248,7 +287,120 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
       return track;
     });
-    updateActiveProject({ tracks: newTracks });
+    const nextProj = { ...current, tracks: newTracks };
+    activeProjectRef.current = nextProj;
+    setActiveProject(nextProj);
+    if (persist) {
+      updateActiveProject({ tracks: newTracks });
+    }
+  };
+
+  const commitProjectTracks = async (summary?: string) => {
+    const current = activeProjectRef.current;
+    if (!current) return;
+    await updateActiveProject({ tracks: current.tracks }, summary);
+  };
+
+  const uploadMediaFiles = async (
+    files: FileList | File[],
+    onProgress?: (fileName: string, percent: number) => void
+  ): Promise<MediaAsset[]> => {
+    const fileArray = Array.from(files);
+    const uploaded: MediaAsset[] = [];
+
+    for (const file of fileArray) {
+      const validation = validateMediaFile(file);
+      if (!validation.valid || !validation.mediaType) {
+        showToast(validation.error || `Invalid file: ${file.name}`, 'error');
+        throw new Error(validation.error || `Invalid file: ${file.name}`);
+      }
+
+      const meta = await extractMediaMetadata(file, validation.mediaType);
+      const asset = await ApiService.uploadMediaFile(file, meta, pct => {
+        if (onProgress) onProgress(file.name, pct);
+      });
+      uploaded.push(asset);
+      setMediaAssets(prev => [asset, ...prev.filter(m => m.id !== asset.id)]);
+      showToast(`Uploaded "${asset.name}"`, 'success');
+    }
+    return uploaded;
+  };
+
+  const deleteMediaAsset = async (id: string) => {
+    await ApiService.deleteMediaAsset(id);
+    setMediaAssets(prev => prev.filter(m => m.id !== id));
+    showToast('Media deleted from storage', 'info');
+  };
+
+  const addMediaAssetToTimeline = (
+    asset: MediaAsset,
+    targetTrackId?: string,
+    startTime?: number
+  ) => {
+    const proj = activeProjectRef.current;
+    if (!proj) {
+      showToast('Please select or create a project first', 'error');
+      return;
+    }
+
+    let tracks = [...proj.tracks];
+    let track = targetTrackId ? tracks.find(t => t.id === targetTrackId) : undefined;
+
+    if (!track) {
+      if (asset.type === 'audio') {
+        track = tracks.find(t => t.type === 'audio');
+      } else if (asset.type === 'image') {
+        track = tracks.find(t => t.type === 'image') || tracks.find(t => t.type === 'video');
+      } else {
+        track = tracks.find(t => t.type === 'video');
+      }
+    }
+
+    if (!track) {
+      const newTrack: TimelineTrack = {
+        id: `track-${asset.type}-${Date.now()}`,
+        name: `${asset.type.toUpperCase()} Track 1`,
+        type: asset.type,
+        color: asset.type === 'video' ? '#6366f1' : asset.type === 'audio' ? '#06b6d4' : '#a855f7',
+        muted: false,
+        locked: false,
+        clips: []
+      };
+      tracks = [...tracks, newTrack];
+      track = newTrack;
+    }
+
+    const clipDuration = asset.duration && asset.duration > 0 ? asset.duration : 5;
+    const computedStart =
+      startTime !== undefined
+        ? Math.max(0, Math.round(startTime * 100) / 100)
+        : track.clips.reduce((maxEnd, c) => Math.max(maxEnd, c.start + c.duration), 0);
+
+    const newClip: TimelineClip = {
+      id: 'clip-' + Date.now() + '-' + Math.random().toString(36).substring(2, 5),
+      title: asset.name,
+      start: computedStart,
+      duration: clipDuration,
+      sourceStart: 0,
+      mediaUrl: asset.url,
+      mediaType: asset.type,
+      volume: 1,
+      speed: 1,
+      opacity: 1,
+      rotation: 0,
+      scale: 1
+    };
+
+    const updatedTracks = tracks.map(t =>
+      t.id === track!.id ? { ...t, clips: [...t.clips, newClip] } : t
+    );
+
+    updateActiveProject(
+      { tracks: updatedTracks },
+      `Added "${asset.name}" to ${track.name}`
+    );
+    setSelectedClipId(newClip.id);
+    showToast(`Added "${asset.name}" to ${track.name}`, 'success');
   };
 
   const deleteClip = (trackId: string, clipId: string) => {
@@ -318,6 +470,8 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         activeProject,
         styles,
         voices,
+        mediaAssets,
+        mediaLoading,
         loading,
         toasts,
         currentTime,
@@ -346,8 +500,13 @@ export const StudioProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setSelectedTrackId,
         addClipToTrack,
         updateClip,
+        commitProjectTracks,
         deleteClip,
         splitClip,
+        loadMediaAssets,
+        uploadMediaFiles,
+        deleteMediaAsset,
+        addMediaAssetToTimeline,
         showToast
       }}
     >

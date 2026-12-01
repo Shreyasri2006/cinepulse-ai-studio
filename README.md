@@ -52,19 +52,15 @@ CinePulse is an advanced, commercial-grade web studio that combines cutting-edge
 - **Editable Storyboard**: Review, edit visual prompts, adjust durations, and **regenerate individual scenes** without re-rendering the entire project.
 - **One-Click Timeline Assembly**: Compiles scenes into synchronized video, voiceover, background music, and subtitle tracks.
 
-### 4. Professional Multi-Track Timeline Video Editor
-- **Multi-Track Editing**:
-  - Video master track
-  - Audio / Soundtrack track
-  - AI Voiceover track
-  - Synchronized Subtitle track
-- **Precision Tools**:
-  - Interactive scrubbing playhead with timecode display (`00:00:00:00`)
-  - Razor blade splitting tool (`S` key or blade tool)
-  - Clip trimming handles (drag left/right edge to adjust in-points and duration)
-  - Clip movement & re-sequencing
-  - Zoomable timeline ruler (`30px/s` to `150px/s`)
-  - Track locking & muting.
+### 4. Professional Multi-Track Timeline Video Editor & Real Media Playback
+- **Real Media Upload & Persistent Storage**:
+  - Upload real `MP4`, `MOV`, `WEBM` videos, `MP3`, `WAV` audio, and `PNG`, `JPG` images (up to 200 MB per file).
+  - Server-side validation, sanitized unique filenames stored in `server/uploads/`, persistent metadata in `server/data/media.json`, and HTTP `206 Partial Content` range streaming via `/api/media/files/:filename`.
+  - Real upload progress bar (`XMLHttpRequest`), client-side duration/resolution extraction, and inline preview modal.
+- **Drag-and-Drop Multi-Track Editing**:
+  - Dedicated **Editor Media Bin** with drag-and-drop placement directly onto `Video`, `Image`, and `Audio` timeline tracks (or direct OS file drop onto tracks).
+  - Real-time `<video>` and `<audio>` playback synchronized with the `<canvas>` preview compositor, supporting seeking/scrubbing, frame stepping, left/right clip trimming (with source in-point adjustment), splitting (`S`), track muting/locking, and deletion (`Del`).
+  - Video master track, Image overlay tracks, Audio / Soundtrack track, AI Voiceover track, and Synchronized Subtitle track.
 - **Effects & Transitions Library**:
   - Real-time CSS and Canvas filters (Teal & Orange, Cyberpunk Glow, Vintage 1970s, Noir B&W, Soft Glow, Film Grain)
   - Scene transitions (Fade in/out, Cross dissolve, Zoom, Slide, Wipe, Glitch flash).
@@ -114,6 +110,20 @@ npm run client   # Starts Vite development server on http://localhost:5173
 npm run build    # Compiles TypeScript and builds optimized Vite bundle
 npm run server   # Serves both the web studio and API on http://localhost:3001
 ```
+
+### 4. Run Automated Tests
+```bash
+npx tsx server/test-api.ts
+```
+
+---
+
+## 📡 Media Storage API Endpoints
+- `GET /api/media` — List uploaded media assets (optional `?type=video|audio|image`)
+- `POST /api/media/upload` — Upload `MP4`, `MOV`, `WEBM`, `MP3`, `WAV`, `PNG`, `JPG` (`multipart/form-data`, `file` field, max 200 MB)
+- `GET /api/media/files/:filename` — Stream media with HTTP Range (`206 Partial Content`) support and path-traversal protection
+- `PATCH /api/media/:id` — Update media asset metadata
+- `DELETE /api/media/:id` — Delete media asset metadata and file from disk
 
 ---
 

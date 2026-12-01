@@ -1,17 +1,22 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { Project, AIJob } from './types.js';
+import { Project, AIJob, MediaAsset } from './types.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DATA_DIR = path.join(__dirname, 'data');
+export const UPLOADS_DIR = path.join(__dirname, 'uploads');
 const PROJECTS_FILE = path.join(DATA_DIR, 'projects.json');
 const JOBS_FILE = path.join(DATA_DIR, 'jobs.json');
+const MEDIA_FILE = path.join(DATA_DIR, 'media.json');
 
-// Ensure data directory exists
+// Ensure data and upload directories exist
 if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
+}
+if (!fs.existsSync(UPLOADS_DIR)) {
+  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 }
 
 const DEFAULT_PROJECTS: Project[] = [
@@ -485,6 +490,7 @@ const DEFAULT_PROJECTS: Project[] = [
 export class Database {
   private static projects: Project[] = [];
   private static jobs: AIJob[] = [];
+  private static mediaAssets: MediaAsset[] = [];
   private static initialized = false;
 
   private static init() {
@@ -505,11 +511,27 @@ export class Database {
         this.jobs = [];
         this.saveJobs();
       }
+
+      if (fs.existsSync(MEDIA_FILE)) {
+        const raw = fs.readFileSync(MEDIA_FILE, 'utf-8');
+        this.mediaAssets = JSON.parse(raw);
+      } else {
+        this.mediaAssets = [];
+        this.saveMedia();
+      }
     } catch (e) {
       console.error('Error loading db:', e);
       this.projects = DEFAULT_PROJECTS;
     }
     this.initialized = true;
+  }
+
+  private static saveMedia() {
+    try {
+      fs.writeFileSync(MEDIA_FILE, JSON.stringify(this.mediaAssets, null, 2), 'utf-8');
+    } catch (e) {
+      console.error('Failed to save media to file', e);
+    }
   }
 
   private static saveProjects() {
@@ -805,5 +827,55 @@ export class Database {
     Object.assign(j, updates);
     this.saveJobs();
     return j;
+  }
+
+  // Media Assets
+  public static getMediaAssets(type?: string): MediaAsset[] {
+    this.init();
+    if (type && type !== 'all') {
+      return this.mediaAssets.filter(m => m.type === type);
+    }
+    return [...this.mediaAssets];
+  }
+
+  public static getMediaAssetById(id: string): MediaAsset | null {
+    this.init();
+    return this.mediaAssets.find(m => m.id === id) || null;
+  }
+
+  public static addMediaAsset(asset: MediaAsset): MediaAsset {
+    this.init();
+    this.mediaAssets.unshift(asset);
+    this.saveMedia();
+    return asset;
+  }
+
+  public static updateMediaAsset(id: string, updates: Partial<MediaAsset>): MediaAsset | null {
+    this.init();
+    const asset = this.mediaAssets.find(m => m.id === id);
+    if (!asset) return null;
+    Object.assign(asset, updates);
+    this.saveMedia();
+    return asset;
+  }
+
+  public static deleteMediaAsset(id: string): boolean {
+    this.init();
+    const asset = this.mediaAssets.find(m => m.id === id);
+    if (!asset) return false;
+
+    const safeName = path.basename(asset.filename);
+    const filePath = path.resolve(UPLOADS_DIR, safeName);
+    if (filePath.startsWith(path.resolve(UPLOADS_DIR)) && fs.existsSync(filePath)) {
+      try {
+        fs.unlinkSync(filePath);
+      } catch (e) {
+        console.error('Failed to unlink media file:', e);
+      }
+    }
+
+    this.mediaAssets = this.mediaAssets.filter(m => m.id !== id);
+    this.saveMedia();
+    return true;
   }
 }

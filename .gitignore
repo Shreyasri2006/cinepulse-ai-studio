@@ -11,6 +11,7 @@ dist/
 
 # Runtime local data
 server/data/
+server/uploads/
 
 # Logs
 *.log
