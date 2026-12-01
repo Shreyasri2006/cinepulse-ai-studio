@@ -5,12 +5,13 @@ import path from 'path';
 import fs from 'fs';
 import multer from 'multer';
 import { fileURLToPath } from 'url';
-import { Database, UPLOADS_DIR } from './db.js';
+import { Database, UPLOADS_DIR, EXPORTS_DIR } from './db.js';
 import { VIDEO_STYLES, VOICE_PROFILES, STOCK_AUDIO_TRACKS, SFX_LIBRARY } from './constants.js';
 import { AIVideoAdapter } from './adapters/aiVideoAdapter.js';
 import { AIScriptAdapter } from './adapters/aiScriptAdapter.js';
 import { AIVoiceAdapter } from './adapters/aiVoiceAdapter.js';
 import { AISubtitleAdapter } from './adapters/aiSubtitleAdapter.js';
+import { FFmpegExporter } from './services/ffmpegExporter.js';
 import { MediaAsset } from './types.js';
 
 dotenv.config();
@@ -319,33 +320,75 @@ app.post('/api/ai/subtitles', (req, res) => {
   }
 });
 
-// Export pipeline
+// Real FFmpeg Export Pipeline
 app.post('/api/export', (req, res) => {
-  const { projectId, resolution, format, fps } = req.body;
-  const project = Database.getProjectById(projectId);
+  try {
+    const {
+      projectId,
+      projectSnapshot,
+      resolution,
+      aspectRatio,
+      format,
+      fps,
+      qualityPreset,
+      burnSubtitles
+    } = req.body;
 
-  if (!project) {
-    return res.status(404).json({ error: 'Project not found' });
+    const project = projectSnapshot || Database.getProjectById(projectId);
+    if (!project) {
+      return res.status(404).json({ error: 'Project not found' });
+    }
+
+    const allowedFormats = ['mp4', 'webm', 'mp3', 'wav', 'srt', 'vtt'];
+    const targetFormat = (format || 'mp4').toLowerCase();
+    if (!allowedFormats.includes(targetFormat)) {
+      return res.status(400).json({ error: `Unsupported export format: ${targetFormat}` });
+    }
+
+    const job = FFmpegExporter.startExport({
+      project,
+      format: targetFormat as any,
+      resolution: resolution || project.resolution || '1080p',
+      aspectRatio: aspectRatio || project.aspectRatio || '16:9',
+      fps: Number(fps) || project.fps || 30,
+      qualityPreset: qualityPreset || 'high',
+      burnSubtitles: burnSubtitles !== false
+    });
+
+    res.status(202).json({
+      job,
+      message: 'FFmpeg render job started.'
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to start export render' });
+  }
+});
+
+app.post('/api/export/:jobId/cancel', (req, res) => {
+  const cancelled = FFmpegExporter.cancelExport(req.params.jobId);
+  res.json({ cancelled });
+});
+
+app.get('/api/export/history/:projectId', (req, res) => {
+  const jobs = Database.getJobsByProject(req.params.projectId, 'export');
+  res.json({ exports: jobs });
+});
+
+app.get('/api/export/files/:filename', (req, res) => {
+  const safeName = path.basename(req.params.filename);
+  const resolvedPath = path.resolve(EXPORTS_DIR, safeName);
+
+  if (!resolvedPath.startsWith(path.resolve(EXPORTS_DIR))) {
+    return res.status(403).json({ error: 'Access denied' });
+  }
+  if (!fs.existsSync(resolvedPath)) {
+    return res.status(404).json({ error: 'Exported file not found' });
   }
 
-  const exportJob = Database.createJob({
-    projectId,
-    type: 'export',
-    status: 'completed',
-    progress: 100,
-    resultUrl: project.thumbnail,
-    metadata: {
-      resolution: resolution || project.resolution,
-      format: format || 'mp4',
-      fps: fps || project.fps,
-      exportedAt: new Date().toISOString()
-    }
-  });
-
-  res.json({
-    job: exportJob,
-    message: 'Video rendering completed successfully.'
-  });
+  if (req.query.download === '1') {
+    return res.download(resolvedPath, safeName);
+  }
+  res.sendFile(resolvedPath);
 });
 
 // API 404 Handler (prevent HTML fallback for unknown /api routes)

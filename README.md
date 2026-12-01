@@ -118,12 +118,17 @@ npx tsx server/test-api.ts
 
 ---
 
-## 📡 Media Storage API Endpoints
+## 📡 Media Storage & FFmpeg Export API Endpoints
 - `GET /api/media` — List uploaded media assets (optional `?type=video|audio|image`)
 - `POST /api/media/upload` — Upload `MP4`, `MOV`, `WEBM`, `MP3`, `WAV`, `PNG`, `JPG` (`multipart/form-data`, `file` field, max 200 MB)
 - `GET /api/media/files/:filename` — Stream media with HTTP Range (`206 Partial Content`) support and path-traversal protection
 - `PATCH /api/media/:id` — Update media asset metadata
 - `DELETE /api/media/:id` — Delete media asset metadata and file from disk
+- `POST /api/export` — Start real server-side FFmpeg timeline render (`mp4`, `webm`, `mp3`, `wav`, `srt`, `vtt`; supports `480p`–`4K`, `16:9`/`9:16`/`1:1`/`4:5`/`21:9`, `24`/`30`/`60` fps, filter effects, audio mixing, and subtitle burn-in)
+- `GET /api/ai/jobs/:id` — Poll real-time render progress and output URL
+- `POST /api/export/:jobId/cancel` — Cancel an active FFmpeg render job
+- `GET /api/export/files/:filename` — Stream or download (`?download=1`) completed renders
+- `GET /api/export/history/:projectId` — List past export renders for a project
 
 ---
 

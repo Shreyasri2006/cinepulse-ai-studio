@@ -7,16 +7,17 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DATA_DIR = path.join(__dirname, 'data');
 export const UPLOADS_DIR = path.join(__dirname, 'uploads');
+export const EXPORTS_DIR = path.join(__dirname, 'exports');
+export const CACHE_DIR = path.join(__dirname, 'cache');
 const PROJECTS_FILE = path.join(DATA_DIR, 'projects.json');
 const JOBS_FILE = path.join(DATA_DIR, 'jobs.json');
 const MEDIA_FILE = path.join(DATA_DIR, 'media.json');
 
-// Ensure data and upload directories exist
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-}
-if (!fs.existsSync(UPLOADS_DIR)) {
-  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+// Ensure data, upload, export, and cache directories exist
+for (const dir of [DATA_DIR, UPLOADS_DIR, EXPORTS_DIR, CACHE_DIR]) {
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
 }
 
 const DEFAULT_PROJECTS: Project[] = [
@@ -818,6 +819,13 @@ export class Database {
   public static getJob(id: string): AIJob | null {
     this.init();
     return this.jobs.find(j => j.id === id) || null;
+  }
+
+  public static getJobsByProject(projectId: string, type?: string): AIJob[] {
+    this.init();
+    return this.jobs.filter(
+      j => j.projectId === projectId && (!type || j.type === type)
+    );
   }
 
   public static updateJob(id: string, updates: Partial<AIJob>): AIJob | null {

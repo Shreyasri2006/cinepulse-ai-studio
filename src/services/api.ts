@@ -407,6 +407,57 @@ export const ApiService = {
     return true;
   },
 
+  // Real FFmpeg Export Pipeline
+  async startExport(payload: {
+    projectId: string;
+    projectSnapshot?: Project;
+    format: string;
+    resolution: string;
+    aspectRatio: string;
+    fps: number;
+    qualityPreset: string;
+    burnSubtitles: boolean;
+  }): Promise<AIJob> {
+    const res = await fetch(`${API_BASE}/export`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (res.status === 404 && !res.headers.get('content-type')?.includes('application/json')) {
+      throw new Error(
+        'Server-side FFmpeg rendering requires the local CinePulse backend (run "npm run dev" or "npm run server").'
+      );
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `Export failed with status ${res.status}`);
+    }
+    return data.job;
+  },
+
+  async cancelExport(jobId: string): Promise<boolean> {
+    try {
+      const res = await fetch(`${API_BASE}/export/${encodeURIComponent(jobId)}/cancel`, {
+        method: 'POST'
+      });
+      const data = await res.json();
+      return !!data.cancelled;
+    } catch {
+      return false;
+    }
+  },
+
+  async getExportHistory(projectId: string): Promise<AIJob[]> {
+    try {
+      const res = await fetch(`${API_BASE}/export/history/${encodeURIComponent(projectId)}`);
+      if (!res.ok) return [];
+      const data = await res.json();
+      return data.exports || [];
+    } catch {
+      return [];
+    }
+  },
+
   // Subtitles
   async generateSubtitles(text: string, duration: number, format: 'srt' | 'vtt'): Promise<{ cues: any[]; rawOutput: string }> {
     try {

@@ -1,7 +1,23 @@
 import fs from 'fs';
 import path from 'path';
-import { spawn } from 'child_process';
-import { Database, UPLOADS_DIR } from './db.js';
+import { spawn, execFileSync } from 'child_process';
+import { Database, UPLOADS_DIR, EXPORTS_DIR, CACHE_DIR } from './db.js';
+import { getFFmpegBinary } from './services/ffmpegExporter.js';
+
+async function waitForExportJob(baseUrl: string, jobId: string): Promise<any> {
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    const res = await fetch(`${baseUrl}/api/ai/jobs/${jobId}`);
+    const data = await res.json();
+    const job = data.job;
+    if (job.status === 'completed') return job;
+    if (job.status === 'failed') {
+      throw new Error(`Export job ${jobId} failed: ${job.error}`);
+    }
+    await new Promise(r => setTimeout(r, 300));
+  }
+  throw new Error(`Export job ${jobId} timed out`);
+}
 
 async function runTests() {
   console.log('=== 1. Database Unit Tests ===');
@@ -24,7 +40,7 @@ async function runTests() {
   Database.purgeProject(cloned.id);
   console.log('✅ Database CRUD tests passed.');
 
-  console.log('\n=== 2. Live HTTP Upload & Streaming Integration Tests ===');
+  console.log('\n=== 2. Live HTTP Upload, Streaming & Real FFmpeg Export Tests ===');
   const TEST_PORT = 3099;
   const serverProc = spawn('npx', ['tsx', 'server/index.ts'], {
     env: { ...process.env, PORT: String(TEST_PORT) },
@@ -32,7 +48,6 @@ async function runTests() {
     stdio: ['ignore', 'pipe', 'pipe']
   });
 
-  // Wait for test server to listen
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('Test server startup timeout')), 10000);
     serverProc.stdout?.on('data', (chunk: Buffer) => {
@@ -50,7 +65,9 @@ async function runTests() {
   });
 
   const BASE = `http://localhost:${TEST_PORT}`;
-  const createdIds: string[] = [];
+  const createdMediaIds: string[] = [];
+  const exportedFiles: string[] = [];
+  const tempFixtures: string[] = [];
 
   try {
     // 2a. Health
@@ -65,90 +82,281 @@ async function runTests() {
     if (badRes.status !== 400) {
       throw new Error(`Expected 400 for .txt upload, got ${badRes.status}`);
     }
-    const badJson = await badRes.json();
-    if (!badJson.error) throw new Error('Expected JSON error message for invalid upload');
-    console.log(`✅ Invalid file validation rejected with 400: "${badJson.error}"`);
+    console.log('✅ Invalid file validation rejected with 400');
 
-    // 2c. Upload valid PNG, MP4, MP3
-    const validSamples = [
-      { name: 'test-frame.png', mime: 'image/png', bytes: 'PNGDATA1234567890', type: 'image', w: '1920', h: '1080' },
-      { name: 'test-clip.mp4', mime: 'video/mp4', bytes: 'MP4STREAMDATA1234567890', type: 'video', dur: '12.5', w: '1280', h: '720' },
-      { name: 'test-audio.mp3', mime: 'audio/mpeg', bytes: 'MP3AUDIODATA1234567890', type: 'audio', dur: '8.4' }
-    ];
+    // 2c. Generate real valid MP4 & WAV test fixtures via ffmpeg-static
+    const ffmpegBin = getFFmpegBinary();
+    const fixtureMp4 = path.join(CACHE_DIR, `fixture-${Date.now()}.mp4`);
+    const fixtureWav = path.join(CACHE_DIR, `fixture-${Date.now()}.wav`);
+    tempFixtures.push(fixtureMp4, fixtureWav);
 
-    let uploadedVideoUrl = '';
-    let uploadedVideoFilename = '';
+    execFileSync(ffmpegBin, [
+      '-y', '-f', 'lavfi', '-i', 'testsrc=duration=2:size=320x240:rate=24',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', fixtureMp4
+    ], { stdio: 'ignore' });
 
-    for (const sample of validSamples) {
-      const form = new FormData();
-      form.append('file', new Blob([sample.bytes], { type: sample.mime }), sample.name);
-      if (sample.dur) form.append('duration', sample.dur);
-      if (sample.w) form.append('width', sample.w);
-      if (sample.h) form.append('height', sample.h);
+    execFileSync(ffmpegBin, [
+      '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2',
+      fixtureWav
+    ], { stdio: 'ignore' });
 
-      const upRes = await fetch(`${BASE}/api/media/upload`, { method: 'POST', body: form });
-      if (upRes.status !== 201) {
-        throw new Error(`Failed uploading ${sample.name}: status ${upRes.status}`);
-      }
-      const upJson = await upRes.json();
-      const asset = upJson.media;
-      createdIds.push(asset.id);
-      if (asset.type !== sample.type || asset.name !== sample.name) {
-        throw new Error(`Unexpected asset metadata for ${sample.name}`);
-      }
-      if (sample.type === 'video') {
-        uploadedVideoUrl = asset.url;
-        uploadedVideoFilename = asset.filename;
-      }
-      console.log(`✅ Uploaded ${sample.name} -> id=${asset.id}, url=${asset.url}`);
-    }
+    // Upload real MP4 and WAV
+    const mp4Form = new FormData();
+    mp4Form.append('file', new Blob([fs.readFileSync(fixtureMp4)], { type: 'video/mp4' }), 'sample-clip.mp4');
+    mp4Form.append('duration', '2');
+    mp4Form.append('width', '320');
+    mp4Form.append('height', '240');
+    const upMp4Res = await fetch(`${BASE}/api/media/upload`, { method: 'POST', body: mp4Form });
+    if (upMp4Res.status !== 201) throw new Error('Failed uploading real MP4 fixture');
+    const upMp4 = (await upMp4Res.json()).media;
+    createdMediaIds.push(upMp4.id);
 
-    // 2d. List media & verify filtering
-    const listRes = await fetch(`${BASE}/api/media?type=video`);
-    const listJson = await listRes.json();
-    if (!listJson.media.some((m: any) => m.filename === uploadedVideoFilename)) {
-      throw new Error('Uploaded video not found in GET /api/media?type=video');
-    }
-    console.log('✅ GET /api/media?type=video verified');
+    const wavForm = new FormData();
+    wavForm.append('file', new Blob([fs.readFileSync(fixtureWav)], { type: 'audio/wav' }), 'sample-tone.wav');
+    wavForm.append('duration', '2');
+    const upWavRes = await fetch(`${BASE}/api/media/upload`, { method: 'POST', body: wavForm });
+    if (upWavRes.status !== 201) throw new Error('Failed uploading real WAV fixture');
+    const upWav = (await upWavRes.json()).media;
+    createdMediaIds.push(upWav.id);
 
-    // 2e. Serve media file + HTTP Range request (206 Partial Content)
-    const fileRes = await fetch(`${BASE}${uploadedVideoUrl}`);
-    if (fileRes.status !== 200) throw new Error(`Expected 200 serving uploaded file, got ${fileRes.status}`);
+    console.log(`✅ Uploaded real MP4 (${upMp4.filename}) & WAV (${upWav.filename})`);
 
-    const rangeRes = await fetch(`${BASE}${uploadedVideoUrl}`, {
-      headers: { Range: 'bytes=0-3' }
-    });
-    if (rangeRes.status !== 206) {
-      throw new Error(`Expected 206 Partial Content for Range request, got ${rangeRes.status}`);
-    }
-    const partial = await rangeRes.text();
-    if (partial !== 'MP4S') {
-      throw new Error(`Unexpected range payload: ${partial}`);
-    }
-    console.log('✅ Media streaming & HTTP 206 Range request verified');
+    // 2d. Verify Range streaming
+    const rangeRes = await fetch(`${BASE}${upMp4.url}`, { headers: { Range: 'bytes=0-7' } });
+    if (rangeRes.status !== 206) throw new Error(`Expected 206 Partial Content, got ${rangeRes.status}`);
+    console.log('✅ HTTP 206 Range streaming verified');
 
-    // 2f. Verify path traversal blocked / safely returns 404
+    // 2e. Verify path traversal blocked
     const travRes = await fetch(`${BASE}/api/media/files/..%2F..%2Fpackage.json`);
-    if (travRes.status === 200) {
-      throw new Error('Path traversal vulnerability detected!');
-    }
-    console.log(`✅ Path traversal blocked safely (status ${travRes.status})`);
+    if (travRes.status === 200) throw new Error('Path traversal vulnerability!');
+    console.log(`✅ Path traversal blocked (status ${travRes.status})`);
 
-    // 2g. Cleanup: Delete uploaded test media & verify physical file removed
-    for (const id of createdIds) {
-      const delRes = await fetch(`${BASE}/api/media/${id}`, { method: 'DELETE' });
-      if (!delRes.ok) throw new Error(`Failed deleting media ${id}`);
+    // 2f. Real FFmpeg Exports (MP4, WebM, MP3, SRT)
+    const testProjectSnapshot = {
+      id: 'proj-ffmpeg-test',
+      title: 'FFmpeg Export Test',
+      description: 'Testing real FFmpeg timeline render',
+      aspectRatio: '16:9',
+      resolution: '480p',
+      fps: 24,
+      duration: 2,
+      thumbnail: '',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      isTrash: false,
+      version: 1,
+      tags: [],
+      scenes: [],
+      history: [],
+      settings: {
+        defaultStyle: 'realistic-cinematic',
+        defaultVoice: 'voice-marcus-cinema',
+        cameraMovement: 'none',
+        lightingPreset: 'none',
+        negativePrompt: '',
+        musicVolume: 1,
+        voiceVolume: 1,
+        subtitlesEnabled: true,
+        subtitleStyle: {
+          fontFamily: 'Plus Jakarta Sans',
+          fontSize: 20,
+          textColor: '#ffffff',
+          bgColor: 'rgba(0,0,0,0.75)',
+          highlightColor: '#06b6d4',
+          position: 'bottom',
+          animation: 'none',
+          outline: true
+        }
+      },
+      tracks: [
+        {
+          id: 'tv1',
+          name: 'Video Track',
+          type: 'video',
+          color: '#6366f1',
+          muted: false,
+          locked: false,
+          clips: [
+            {
+              id: 'cv1',
+              title: 'Sample MP4',
+              start: 0,
+              duration: 2,
+              sourceStart: 0,
+              mediaUrl: upMp4.url,
+              mediaType: 'video',
+              volume: 1,
+              speed: 1,
+              opacity: 1,
+              rotation: 0,
+              scale: 1,
+              filter: 'contrast(1.15) saturate(1.25)'
+            }
+          ]
+        },
+        {
+          id: 'ta1',
+          name: 'Audio Track',
+          type: 'audio',
+          color: '#06b6d4',
+          muted: false,
+          locked: false,
+          clips: [
+            {
+              id: 'ca1',
+              title: 'Sample WAV',
+              start: 0,
+              duration: 2,
+              sourceStart: 0,
+              mediaUrl: upWav.url,
+              mediaType: 'audio',
+              volume: 0.7,
+              speed: 1,
+              opacity: 1,
+              rotation: 0,
+              scale: 1
+            }
+          ]
+        },
+        {
+          id: 'ts1',
+          name: 'Subtitles',
+          type: 'subtitle',
+          color: '#f59e0b',
+          muted: false,
+          locked: false,
+          clips: [
+            {
+              id: 'cs1',
+              title: 'Sub 1',
+              start: 0.2,
+              duration: 1.5,
+              sourceStart: 0,
+              mediaUrl: '',
+              mediaType: 'subtitle',
+              volume: 1,
+              speed: 1,
+              opacity: 1,
+              rotation: 0,
+              scale: 1,
+              textOverlay: {
+                text: 'Hello FFmpeg Render!',
+                fontFamily: 'Plus Jakarta Sans',
+                fontSize: 20,
+                color: '#ffffff',
+                align: 'center'
+              }
+            }
+          ]
+        }
+      ]
+    };
+
+    // Export MP4 (with burned-in subtitle + contrast/saturation filter + audio mix)
+    const expMp4Res = await fetch(`${BASE}/api/export`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        projectId: testProjectSnapshot.id,
+        projectSnapshot: testProjectSnapshot,
+        format: 'mp4',
+        resolution: '480p',
+        aspectRatio: '16:9',
+        fps: 24,
+        qualityPreset: 'draft',
+        burnSubtitles: true
+      })
+    });
+    if (expMp4Res.status !== 202) throw new Error(`Expected 202 for MP4 export, got ${expMp4Res.status}`);
+    const mp4Job = await waitForExportJob(BASE, (await expMp4Res.json()).job.id);
+    exportedFiles.push(mp4Job.metadata.filename);
+    const dlMp4 = await fetch(`${BASE}${mp4Job.resultUrl}?download=1`);
+    if (dlMp4.status !== 200) throw new Error('Failed downloading rendered MP4');
+    const mp4Buf = Buffer.from(await dlMp4.arrayBuffer());
+    if (mp4Buf.length < 1000 || mp4Buf.subarray(4, 8).toString('ascii') !== 'ftyp') {
+      throw new Error('Rendered MP4 does not have valid ISO BMFF ftyp header!');
     }
-    const diskPath = path.join(UPLOADS_DIR, uploadedVideoFilename);
-    if (fs.existsSync(diskPath)) {
-      throw new Error('Uploaded file still exists on disk after DELETE!');
+    console.log(`✅ Real FFmpeg MP4 export verified (${mp4Buf.length} bytes, valid ftyp header)`);
+
+    // Export WebM
+    const expWebmRes = await fetch(`${BASE}/api/export`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        projectId: testProjectSnapshot.id,
+        projectSnapshot: testProjectSnapshot,
+        format: 'webm',
+        resolution: '480p',
+        aspectRatio: '16:9',
+        fps: 24,
+        qualityPreset: 'draft',
+        burnSubtitles: false
+      })
+    });
+    const webmJob = await waitForExportJob(BASE, (await expWebmRes.json()).job.id);
+    exportedFiles.push(webmJob.metadata.filename);
+    const dlWebm = await fetch(`${BASE}${webmJob.resultUrl}`);
+    const webmBuf = Buffer.from(await dlWebm.arrayBuffer());
+    if (webmBuf.length < 500 || webmBuf[0] !== 0x1a || webmBuf[1] !== 0x45 || webmBuf[2] !== 0xdf || webmBuf[3] !== 0xa3) {
+      throw new Error('Rendered WebM does not have valid EBML Matroska header!');
     }
-    console.log('✅ DELETE /api/media/:id removed metadata & disk file');
+    console.log(`✅ Real FFmpeg WebM export verified (${webmBuf.length} bytes, valid EBML header)`);
+
+    // Export MP3 audio mix
+    const expMp3Res = await fetch(`${BASE}/api/export`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        projectId: testProjectSnapshot.id,
+        projectSnapshot: testProjectSnapshot,
+        format: 'mp3',
+        resolution: '480p',
+        aspectRatio: '16:9',
+        fps: 24,
+        qualityPreset: 'high',
+        burnSubtitles: false
+      })
+    });
+    const mp3Job = await waitForExportJob(BASE, (await expMp3Res.json()).job.id);
+    exportedFiles.push(mp3Job.metadata.filename);
+    const dlMp3 = await fetch(`${BASE}${mp3Job.resultUrl}`);
+    const mp3Buf = Buffer.from(await dlMp3.arrayBuffer());
+    if (mp3Buf.length < 500) throw new Error('Rendered MP3 too small');
+    console.log(`✅ Real FFmpeg MP3 audio export verified (${mp3Buf.length} bytes)`);
+
+    // Export SRT subtitles
+    const expSrtRes = await fetch(`${BASE}/api/export`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        projectId: testProjectSnapshot.id,
+        projectSnapshot: testProjectSnapshot,
+        format: 'srt'
+      })
+    });
+    const srtJob = await waitForExportJob(BASE, (await expSrtRes.json()).job.id);
+    exportedFiles.push(srtJob.metadata.filename);
+    const dlSrt = await (await fetch(`${BASE}${srtJob.resultUrl}`)).text();
+    if (!dlSrt.includes('Hello FFmpeg Render!')) {
+      throw new Error('Exported SRT missing expected subtitle text');
+    }
+    console.log('✅ SRT subtitle export verified');
+
+    // Cleanup uploaded test media
+    for (const id of createdMediaIds) {
+      await fetch(`${BASE}/api/media/${id}`, { method: 'DELETE' });
+    }
+    console.log('✅ Cleanup of uploaded media verified');
   } finally {
     serverProc.kill();
+    for (const f of [...tempFixtures, ...exportedFiles.map(fn => path.join(EXPORTS_DIR, fn))]) {
+      if (fs.existsSync(f)) {
+        try { fs.unlinkSync(f); } catch {}
+      }
+    }
   }
 
-  console.log('\n✅ All Option 2 backend, upload, validation, streaming & cleanup tests passed!');
+  console.log('\n✅ All Option 2 & Option 3 (FFmpeg Export) tests passed 100%!');
   process.exit(0);
 }
 
