@@ -66,7 +66,7 @@ export const VoiceStudioView: React.FC = () => {
       // Select system matching voice if available
       const sysVoices = window.speechSynthesis.getVoices();
       if (sysVoices.length > 0) {
-        if (selectedVoice.gender === 'female') {
+        if (selectedVoice?.gender === 'female') {
           const femaleMatch = sysVoices.find(v =>
             v.name.toLowerCase().includes('female') ||
             v.name.toLowerCase().includes('samantha') ||
@@ -101,11 +101,13 @@ export const VoiceStudioView: React.FC = () => {
     const words = speechText.trim().split(/\s+/).filter(w => w.length > 0);
     const clipDuration = Math.max(2, Math.round((words.length / (145 * speed)) * 60 * 10) / 10);
 
+    const voiceName = selectedVoice?.name || 'AI Narrator';
+    const voiceId = selectedVoice?.id || selectedVoiceId;
     const voiceTrack = activeProject.tracks.find(t => t.type === 'voice') || activeProject.tracks[1];
     if (voiceTrack) {
       const newClip = {
         id: 'clip-voice-' + Date.now(),
-        title: `${selectedVoice.name} - Voiceover`,
+        title: `${voiceName} - Voiceover`,
         start: 0,
         duration: clipDuration,
         sourceStart: 0,
@@ -125,9 +127,9 @@ export const VoiceStudioView: React.FC = () => {
       updateActiveProject(
         {
           tracks: newTracks,
-          settings: { ...activeProject.settings, defaultVoice: selectedVoice.id }
+          settings: { ...activeProject.settings, defaultVoice: voiceId }
         },
-        `Added voiceover clip by ${selectedVoice.name}`
+        `Added voiceover clip by ${voiceName}`
       );
 
       showToast(`Applied voiceover to project timeline (${clipDuration}s)!`, 'success');
@@ -230,7 +232,7 @@ export const VoiceStudioView: React.FC = () => {
               <Sparkles className="w-4 h-4 text-brand-cyan" />
               <span>Synthesis Workspace</span>
               <span className="text-xs px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 font-mono">
-                Active: {selectedVoice.name}
+                Active: {selectedVoice?.name || 'Marcus Vance'}
               </span>
             </h2>
           </div>
@@ -351,7 +353,7 @@ export const VoiceStudioView: React.FC = () => {
                 {isSpeaking ? 'Playing Voiceover Preview...' : 'Preview Voice Acoustics'}
               </div>
               <div className="text-[11px] text-slate-400 font-mono">
-                {selectedVoice.name} • {emotion} delivery
+                {selectedVoice?.name || 'Marcus Vance'} • {emotion} delivery
               </div>
             </div>
           </div>

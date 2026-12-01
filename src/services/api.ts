@@ -1,4 +1,10 @@
 import { Project, VideoStyleOption, VoiceProfile, AIJob, Scene, MediaAsset } from '../types';
+import {
+  FALLBACK_VIDEO_STYLES,
+  FALLBACK_VOICE_PROFILES,
+  FALLBACK_AUDIO_ASSETS,
+  FALLBACK_PROJECTS
+} from '../data/fallbackCatalog';
 
 const API_BASE = '/api';
 
@@ -196,9 +202,9 @@ export const ApiService = {
       const res = await fetch(`${API_BASE}/styles`);
       if (!res.ok) throw new Error('Failed to load styles');
       const data = await res.json();
-      return data.styles;
-    } catch (e) {
-      return [];
+      return data.styles?.length ? data.styles : FALLBACK_VIDEO_STYLES;
+    } catch {
+      return FALLBACK_VIDEO_STYLES;
     }
   },
 
@@ -207,9 +213,9 @@ export const ApiService = {
       const res = await fetch(`${API_BASE}/voices`);
       if (!res.ok) throw new Error('Failed to load voices');
       const data = await res.json();
-      return data.voices;
-    } catch (e) {
-      return [];
+      return data.voices?.length ? data.voices : FALLBACK_VOICE_PROFILES;
+    } catch {
+      return FALLBACK_VOICE_PROFILES;
     }
   },
 
@@ -218,8 +224,8 @@ export const ApiService = {
       const res = await fetch(`${API_BASE}/audio`);
       if (!res.ok) throw new Error('Failed to load audio');
       return await res.json();
-    } catch (e) {
-      return { tracks: [], sfx: [] };
+    } catch {
+      return FALLBACK_AUDIO_ASSETS;
     }
   },
 
@@ -275,11 +281,15 @@ export const ApiService = {
 
   // Real Media Upload & Persistence
   async getUploadedMedia(type?: string): Promise<MediaAsset[]> {
-    const q = type && type !== 'all' ? `?type=${encodeURIComponent(type)}` : '';
-    const res = await fetch(`${API_BASE}/media${q}`);
-    if (!res.ok) throw new Error('Failed to load uploaded media');
-    const data = await res.json();
-    return data.media || [];
+    try {
+      const q = type && type !== 'all' ? `?type=${encodeURIComponent(type)}` : '';
+      const res = await fetch(`${API_BASE}/media${q}`);
+      if (!res.ok) throw new Error('Failed to load uploaded media');
+      const data = await res.json();
+      return data.media || [];
+    } catch {
+      return [];
+    }
   },
 
   uploadMediaFile(
@@ -309,10 +319,19 @@ export const ApiService = {
           const parsed = JSON.parse(xhr.responseText || '{}');
           if (xhr.status >= 200 && xhr.status < 300 && parsed.media) {
             resolve(parsed.media);
-          } else {
-            reject(new Error(parsed.error || `Upload failed with status ${xhr.status}`));
+            return;
           }
+          if (xhr.status === 404 || xhr.status === 405) {
+            // Static hosting fallback (e.g., GitHub Pages without Node backend)
+            resolve(this.createBrowserMediaAsset(file, metadata, onProgress));
+            return;
+          }
+          reject(new Error(parsed.error || `Upload failed with status ${xhr.status}`));
         } catch {
+          if (xhr.status === 404 || xhr.status === 405) {
+            resolve(this.createBrowserMediaAsset(file, metadata, onProgress));
+            return;
+          }
           reject(new Error(`Upload failed with status ${xhr.status}`));
         }
       };
@@ -322,7 +341,37 @@ export const ApiService = {
     });
   },
 
+  createBrowserMediaAsset(
+    file: File,
+    metadata: { duration?: number; width?: number; height?: number },
+    onProgress?: (percent: number) => void
+  ): MediaAsset {
+    if (onProgress) onProgress(100);
+    const ext = file.name.includes('.') ? file.name.split('.').pop()!.toUpperCase() : 'FILE';
+    const type: 'video' | 'audio' | 'image' = file.type.startsWith('video')
+      ? 'video'
+      : file.type.startsWith('audio')
+      ? 'audio'
+      : 'image';
+    return {
+      id: 'local-media-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6),
+      name: file.name,
+      originalName: file.name,
+      filename: file.name,
+      type,
+      mimeType: file.type || 'application/octet-stream',
+      extension: ext,
+      size: file.size,
+      duration: metadata.duration,
+      width: metadata.width,
+      height: metadata.height,
+      url: URL.createObjectURL(file),
+      createdAt: new Date().toISOString()
+    };
+  },
+
   async deleteMediaAsset(id: string): Promise<boolean> {
+    if (id.startsWith('local-media-')) return true;
     const res = await fetch(`${API_BASE}/media/${encodeURIComponent(id)}`, { method: 'DELETE' });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
@@ -349,9 +398,10 @@ export const ApiService = {
         const all: Project[] = JSON.parse(raw);
         return all.filter(p => (trashOnly ? p.isTrash : !p.isTrash));
       }
-    } catch (e) {
-      // ignore
+      localStorage.setItem('cinepulse_projects', JSON.stringify(FALLBACK_PROJECTS));
+      return FALLBACK_PROJECTS.filter(p => (trashOnly ? p.isTrash : !p.isTrash));
+    } catch {
+      return FALLBACK_PROJECTS.filter(p => (trashOnly ? p.isTrash : !p.isTrash));
     }
-    return [];
   }
 };

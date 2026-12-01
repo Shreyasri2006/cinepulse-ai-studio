@@ -614,7 +614,7 @@ export const VideoGeneratorView: React.FC = () => {
             <div className="mt-4 p-3.5 rounded-xl bg-studio-850 light:bg-slate-50 border border-white/5 light:border-slate-200 text-xs space-y-2">
               <div className="flex justify-between text-slate-400">
                 <span>Style</span>
-                <span className="font-semibold text-slate-200 light:text-slate-800">{currentStyleObj.name}</span>
+                <span className="font-semibold text-slate-200 light:text-slate-800">{currentStyleObj?.name || selectedStyle}</span>
               </div>
               <div className="flex justify-between text-slate-400">
                 <span>Resolution</span>
